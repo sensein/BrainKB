@@ -50,6 +50,7 @@ class IngestionQueryApiTests(unittest.IsolatedAsyncioTestCase):
             patch.object(insert, "check_named_graph_exists", new_callable=AsyncMock, return_value=True),
             patch.object(insert.rbac, "has_capability", new_callable=AsyncMock, return_value=True),
             patch.object(insert._spaces, "get_space_for_graph", new_callable=AsyncMock, return_value=None),
+            patch.object(insert._spaces, "renamed_graph", new_callable=AsyncMock, return_value=None),
             patch.object(insert, "get_oxigraph_endpoint", return_value="http://unused.test/store"),
             patch.object(insert, "create_job", new_callable=AsyncMock) as create_job,
             patch.object(insert, "run_ingest_job", new_callable=AsyncMock) as run_ingest_job,

@@ -290,8 +290,12 @@ class LocateTests(unittest.TestCase):
 
         async def permitted(*_a):
             return True
+
+        async def canonical(slug):
+            return slug
         with patch.object(router.ss, "list_reviews", rows), patch.object(router.sp, "get_space", get_space), \
-                patch.object(router.sp, "space_action_permitted", permitted):
+                patch.object(router.sp, "space_action_permitted", permitted), \
+                patch.object(router.sp, "canonical_slug", canonical):
             return run(router._locate("r1", None, space))
 
     def test_one_readable_copy_needs_no_space(self):
