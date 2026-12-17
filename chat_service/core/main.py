@@ -9,6 +9,7 @@ from fastapi.exception_handlers import http_exception_handler
 from fastapi.exceptions import HTTPException
 
 from core.configure_logging import configure_logging
+from core.metrics import setup_metrics
 from core.routers.index import router as index_router
 from core.routers.jwt_auth import router as jwt_router
 from core.database import init_db_pool, get_db_pool
@@ -43,6 +44,9 @@ async def lifespan(app: FastAPI):
     logger.info("PostgreSQL cache connection pool closed")
 
 app = FastAPI(lifespan=lifespan)
+
+# Prometheus metrics at /metrics (core/metrics.py)
+setup_metrics(app)
 logger = logging.getLogger(__name__)
 
 # Browser origins allowed to call this service.

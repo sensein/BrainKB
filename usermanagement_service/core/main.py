@@ -11,6 +11,7 @@ from fastapi.exceptions import HTTPException
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from core.configure_logging import configure_logging
+from core.metrics import setup_metrics
 from core.routers.index import router as index_router
 from core.routers.jwt_auth import router as jwt_router
 from core.routers.user_management import router as user_management_router
@@ -122,6 +123,9 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(lifespan=lifespan)
+
+# Prometheus metrics at /metrics (core/metrics.py)
+setup_metrics(app)
 logger = logging.getLogger(__name__)
 
 # Browser origins allowed to call this service. Kept identical across the four

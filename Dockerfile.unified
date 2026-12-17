@@ -225,7 +225,7 @@ autorestart=true
 startsecs=30
 stderr_logfile=/var/log/supervisor/query_service.err.log
 stdout_logfile=/var/log/supervisor/query_service.out.log
-environment=PATH="/usr/local/bin:/usr/bin:/bin",WEB_CONCURRENCY="6"
+environment=PATH="/usr/local/bin:/usr/bin:/bin",WEB_CONCURRENCY="6",PROMETHEUS_MULTIPROC_DIR="/tmp/prometheus/query_service"
 startretries=10
 stopwaitsecs=10
 priority=200
@@ -238,7 +238,7 @@ autorestart=true
 startsecs=15
 stderr_logfile=/var/log/supervisor/ml_service.err.log
 stdout_logfile=/var/log/supervisor/ml_service.out.log
-environment=PATH="/usr/local/bin:/usr/bin:/bin",WEB_CONCURRENCY="6"
+environment=PATH="/usr/local/bin:/usr/bin:/bin",WEB_CONCURRENCY="6",PROMETHEUS_MULTIPROC_DIR="/tmp/prometheus/ml_service"
 
 [program:usermanagement_service]
 command=gunicorn core.main:app --bind 0.0.0.0:8004 --workers 4 --worker-class uvicorn.workers.UvicornWorker --threads 4 --max-requests 1000 --max-requests-jitter 50 --timeout 220 --keep-alive 220 --log-level debug
@@ -248,7 +248,7 @@ autorestart=true
 startsecs=15
 stderr_logfile=/var/log/supervisor/usermanagement_service.err.log
 stdout_logfile=/var/log/supervisor/usermanagement_service.out.log
-environment=PATH="/usr/local/bin:/usr/bin:/bin"
+environment=PATH="/usr/local/bin:/usr/bin:/bin",PROMETHEUS_MULTIPROC_DIR="/tmp/prometheus/usermanagement_service"
 priority=300
 
 [program:oxigraph]
@@ -287,6 +287,11 @@ set -e
 # Ensure supervisor socket directory exists and is writable
 mkdir -p /var/run
 chmod 755 /var/run
+
+# Prometheus multiprocess metrics (core/metrics.py): one directory per gunicorn service, emptied at each
+# start so counters from an earlier run aren't added in.
+rm -rf /tmp/prometheus
+mkdir -p /tmp/prometheus/query_service /tmp/prometheus/ml_service /tmp/prometheus/usermanagement_service
 
 # Wait for PostgreSQL to be ready
 # Use JWT_POSTGRES_DATABASE_USER if available, otherwise fall back to DB_USER

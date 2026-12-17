@@ -8,6 +8,7 @@ from fastapi.exception_handlers import http_exception_handler
 from fastapi.exceptions import HTTPException
 
 from core.configure_logging import configure_logging
+from core.metrics import setup_metrics
 from core.routers.index import router as index_router
 from core.routers.jwt_auth import router as jwt_router
 from core.routers.query import router as query_router
@@ -57,6 +58,9 @@ app.add_middleware(
 )
 
 app.add_middleware(CorrelationIdMiddleware)
+
+# Prometheus metrics at /metrics (core/metrics.py)
+setup_metrics(app)
 
 
 app.include_router(index_router, prefix="/api")
