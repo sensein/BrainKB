@@ -12,6 +12,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.websockets import WebSocket as StarletteWebSocket
 
 from core.configure_logging import configure_logging
+from core.metrics import setup_metrics
 from core.routers.index import router as index_router
 from core.routers.jwt_auth import router as jwt_router
 from core.database import init_db_pool, get_db_pool, debug_pool_status
@@ -134,6 +135,9 @@ app = FastAPI(
     description="Multi-agent system and resource extraction API",
     version="1.0.0"
 )
+
+# Prometheus metrics at /metrics (core/metrics.py)
+setup_metrics(app)
 
 # Load environment to check if we're in development
 env = load_environment()

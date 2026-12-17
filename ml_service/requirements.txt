@@ -92,3 +92,4 @@ PyYAML>=6.0
 # Keep sqlalchemy here: core/synth_scholar/ imports it directly, independently of the
 # synthscholar package.
 sqlalchemy[asyncio]>=2.0.30
+prometheus-fastapi-instrumentator==7.0.2
