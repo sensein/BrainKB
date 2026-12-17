@@ -47,22 +47,25 @@ ex:cell a ex:CellType ; ex:locatedIn ex:region ; ex:count "2"^^xsd:integer .
 def job_schema_statements():
     """Use the application's literal startup DDL without importing its server.
 
-    Only the tables exercised here are initialized. There is no separate copy
-    of the job schema to drift from the application.
+    Every literal CREATE TABLE / VIEW / INDEX and ALTER TABLE statement in
+    ``startup_event`` is replayed in source order, so a table the request path
+    starts depending on (e.g. ``reserved_graphs``, ``graph_aliases``) exists
+    here without editing a list. There is no separate copy of the schema to
+    drift from the application.
     """
     source = Path(__file__).parents[1] / "core" / "main.py"
     tree = ast.parse(source.read_text(encoding="utf-8"))
     startup = next(
         n for n in tree.body if isinstance(n, ast.AsyncFunctionDef) and n.name == "startup_event"
     )
-    tables = {
-        "jobs",
-        "job_results",
-        "job_processing_log",
-        "spaces",
-        "space_members",
-        "space_graphs",
-    }
+    ddl_heads = (
+        ("CREATE", "TABLE"),
+        ("CREATE", "VIEW"),
+        ("CREATE", "OR", "REPLACE", "VIEW"),
+        ("CREATE", "INDEX"),
+        ("CREATE", "UNIQUE", "INDEX"),
+        ("ALTER", "TABLE"),
+    )
     statements = []
     for node in ast.walk(startup):
         if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
@@ -72,12 +75,27 @@ def job_schema_statements():
         arg = node.args[0]
         if not isinstance(arg, ast.Constant) or not isinstance(arg.value, str):
             continue
-        words = arg.value.split()
-        if words[:5] == ["CREATE", "TABLE", "IF", "NOT", "EXISTS"] and words[5] in tables:
+        words = tuple(arg.value.split())
+        if any(words[: len(head)] == head for head in ddl_heads):
             statements.append((node.lineno, arg.value))
-        elif words[:2] == ["ALTER", "TABLE"] and words[2] in tables:
-            statements.append((node.lineno, arg.value))
-    assert sum("CREATE TABLE" in sql for _, sql in statements) == len(tables)
+    # Guard against the extractor silently missing a table the tests need.
+    created = {
+        sql.split()[5]
+        for _, sql in statements
+        if sql.split()[:5] == ["CREATE", "TABLE", "IF", "NOT", "EXISTS"]
+    }
+    required = {
+        "jobs",
+        "job_results",
+        "job_processing_log",
+        "spaces",
+        "space_members",
+        "space_graphs",
+        "reserved_graphs",
+        "graph_aliases",
+    }
+    missing = required - created
+    assert not missing, f"startup_event no longer creates: {sorted(missing)}"
     return [sql for _, sql in sorted(statements)]
 
 

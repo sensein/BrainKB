@@ -3,7 +3,7 @@
 Stored (named) SPARQL queries that anyone allowed to read a space may run
 against that space's graph, without the admin-only arbitrary-SPARQL endpoint.
 
-Each entry is a fixed query from the BrainKB UI (/taxonomy, /literature).
+Each entry is a fixed query from the BrainKB UI (/taxonomy, /literature, /browse, /dandi).
 Callers choose the query by name and supply only:
   graph     -- a named graph that belongs to a space (checked for read access)
   and the parameters the query declares, each validated before substitution:
@@ -12,7 +12,7 @@ Callers choose the query by name and supply only:
 Every query ends in a LIMIT; `limit` is that cap, so callers can tell when a
 result was cut off.
 
-Generated from brainkb-ui src/app/{taxonomy,literature}/queries.ts; keep the two
+Generated from brainkb-ui src/app/{taxonomy,literature,browse,dandi}/queries.ts; keep the two
 in step when a page's query changes.
 """
 
@@ -500,5 +500,390 @@ WHERE {
   }
 }
 LIMIT 5""",
+    },
+    # The entities of one class ({{category}}, an IRI-valued biolink:category),
+    # with their label and description.
+    "browse.entities": {
+        "params": {'category': 'iri'},
+        "limit": 2000,
+        "query": """PREFIX biolink: <https://w3id.org/biolink/vocab/>
+PREFIX bican: <https://identifiers.org/brain-bican/vocab/>
+PREFIX dct: <http://purl.org/dc/terms/>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+PREFIX prov: <http://www.w3.org/ns/prov#>
+PREFIX schema: <http://schema.org/>
+PREFIX dandi: <http://schema.dandiarchive.org/>
+PREFIX pav: <http://purl.org/pav/>
+SELECT ?id (SAMPLE(?label) AS ?name) (SAMPLE(?desc) AS ?description)
+WHERE {
+  GRAPH <{{graph}}> {
+    ?id biolink:category <{{category}}> .
+    OPTIONAL { ?id rdfs:label ?label }
+    OPTIONAL { ?id dct:description ?desc }
+  }
+}
+GROUP BY ?id
+ORDER BY ?name ?id
+LIMIT 2000""",
+    },
+    # One entity's detail view ({{id}}): its own triples, what points at it, and
+    # each neighbour's class and label. Data that links by IRI only, so none of the
+    # typed-literal branches of the default detail query.
+    "browse.detail": {
+        "params": {'id': 'iri'},
+        "limit": 2000,
+        "query": """PREFIX biolink: <https://w3id.org/biolink/vocab/>
+PREFIX bican: <https://identifiers.org/brain-bican/vocab/>
+PREFIX dct: <http://purl.org/dc/terms/>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+PREFIX prov: <http://www.w3.org/ns/prov#>
+PREFIX schema: <http://schema.org/>
+PREFIX dandi: <http://schema.dandiarchive.org/>
+PREFIX pav: <http://purl.org/pav/>
+SELECT DISTINCT ?direction ?predicate ?other ?otherCategory ?otherLabel
+WHERE {
+  GRAPH <{{graph}}> {
+    { BIND("out" AS ?direction) <{{id}}> ?predicate ?other . }
+    UNION
+    { BIND("in" AS ?direction) ?other ?predicate <{{id}}> . }
+    UNION
+    { BIND("class" AS ?direction) <{{id}}> ?predicate ?other . ?other biolink:category ?otherCategory . }
+    UNION
+    { BIND("class" AS ?direction) ?other ?predicate <{{id}}> . ?other biolink:category ?otherCategory . }
+    UNION
+    { BIND("label" AS ?direction) <{{id}}> ?predicate ?other . FILTER(isIRI(?other)) ?other rdfs:label ?otherLabel . }
+    UNION
+    { BIND("label" AS ?direction) ?other ?predicate <{{id}}> . ?other rdfs:label ?otherLabel . }
+  }
+}
+LIMIT 2000""",
+    },
+    # Each cluster's named taxa ({{clusters}}, a list of cluster IRIs), with the
+    # level order; the deepest one is the cell type /taxonomy opens on.
+    # has_parent+, because a cluster may point only at its cluster-level taxon.
+    "browse.cluster_taxa": {
+        "params": {'clusters': 'iri_list'},
+        "limit": 500,
+        "query": """PREFIX biolink: <https://w3id.org/biolink/vocab/>
+PREFIX bican: <https://identifiers.org/brain-bican/vocab/>
+PREFIX dct: <http://purl.org/dc/terms/>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+PREFIX prov: <http://www.w3.org/ns/prov#>
+PREFIX schema: <http://schema.org/>
+PREFIX dandi: <http://schema.dandiarchive.org/>
+PREFIX pav: <http://purl.org/pav/>
+SELECT ?cluster ?taxon ?order
+WHERE {
+  VALUES ?cluster { {{clusters}} }
+  GRAPH <{{graph}}> {
+    ?cluster bican:has_parent+ ?taxon .
+    ?taxon bican:accession_id ?accession ;
+           bican:part_of_set/bican:order ?order .
+  }
+}
+LIMIT 500""",
+    },
+    # Where a record ({{id}}) is on DANDI, for pages with dandiLinks: the record
+    # itself or a record one step from it (a cell's recording and donor, a feature
+    # set's recording) linked by schema:sameAs (the Patch-seq <-> DANDI linkset) to a
+    # DANDI file or subject, with its dandiset. The linkset and the DANDI data are
+    # in the page's graph too: a stored query reads only {{graph}}, the graph the
+    # query service checks access for.
+    "browse.dandi_links": {
+        "params": {'id': 'iri'},
+        "limit": 200,
+        "query": """PREFIX biolink: <https://w3id.org/biolink/vocab/>
+PREFIX bican: <https://identifiers.org/brain-bican/vocab/>
+PREFIX dct: <http://purl.org/dc/terms/>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+PREFIX prov: <http://www.w3.org/ns/prov#>
+PREFIX schema: <http://schema.org/>
+PREFIX dandi: <http://schema.dandiarchive.org/>
+PREFIX pav: <http://purl.org/pav/>
+SELECT DISTINCT ?via ?viaLabel ?kind ?target ?path ?subjectId ?dandiset ?dandisetName
+WHERE {
+  { BIND(<{{id}}> AS ?via) }
+  UNION { GRAPH <{{graph}}> { ?via prov:wasDerivedFrom <{{id}}> } }
+  UNION { GRAPH <{{graph}}> { <{{id}}> prov:wasDerivedFrom ?via } }
+  GRAPH <{{graph}}> { ?via schema:sameAs ?target }
+  OPTIONAL { GRAPH <{{graph}}> { ?via rdfs:label ?viaLabel } }
+  GRAPH <{{graph}}> {
+    { ?target a dandi:Asset ; dandi:path ?path ; schema:isPartOf ?v . ?dandiset pav:hasCurrentVersion ?v . BIND("file" AS ?kind) }
+    UNION
+    { ?target a dandi:Participant ; schema:identifier ?subjectId ; schema:isPartOf ?dandiset . BIND("subject" AS ?kind) }
+    ?dandiset pav:hasCurrentVersion ?current . ?current schema:name ?dandisetName .
+  }
+}
+ORDER BY ?kind ?dandiset ?path
+LIMIT 200""",
+    },
+    # Every dandiset with its current version and the archive's summary of its
+    # assets (species, approach, data standard, counts and size).
+    "dandi.dandisets": {
+        "params": {},
+        "limit": 5000,
+        "query": """PREFIX dandi: <http://schema.dandiarchive.org/>
+PREFIX schema: <http://schema.org/>
+PREFIX pav: <http://purl.org/pav/>
+PREFIX prov: <http://www.w3.org/ns/prov#>
+PREFIX bican: <https://identifiers.org/brain-bican/vocab/>
+PREFIX epi: <https://identifiers.org/brain-bican/vocab/draft/>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+SELECT ?dandiset ?identifier ?name ?version ?files ?subjects ?bytes ?created ?published
+       (GROUP_CONCAT(DISTINCT ?speciesName; separator="; ") AS ?species)
+       (GROUP_CONCAT(DISTINCT ?approachName; separator="; ") AS ?approach)
+       (GROUP_CONCAT(DISTINCT ?standardName; separator="; ") AS ?standard)
+WHERE {
+  GRAPH <{{graph}}> {
+    ?dandiset pav:hasCurrentVersion ?v ; schema:identifier ?identifier .
+    ?v schema:name ?name ; schema:version ?version ; dandi:assetsSummary ?summary .
+    OPTIONAL { ?summary dandi:numberOfFiles ?files }
+    OPTIONAL { ?summary dandi:numberOfSubjects ?subjects }
+    OPTIONAL { ?summary dandi:numberOfBytes ?bytes }
+    OPTIONAL { ?v schema:dateCreated ?created }
+    OPTIONAL { ?v schema:datePublished ?published }
+    OPTIONAL { ?summary dandi:species/schema:name ?speciesName }
+    OPTIONAL { ?summary dandi:approach/schema:name ?approachName }
+    OPTIONAL { ?summary dandi:dataStandard/schema:name ?standardName }
+  }
+}
+GROUP BY ?dandiset ?identifier ?name ?version ?files ?subjects ?bytes ?created ?published
+ORDER BY ?identifier
+LIMIT 5000""",
+    },
+    # How many assets are loaded per dandiset (asset-level metadata is loaded for
+    # some dandisets only).
+    "dandi.asset_counts": {
+        "params": {},
+        "limit": 5000,
+        "query": """PREFIX dandi: <http://schema.dandiarchive.org/>
+PREFIX schema: <http://schema.org/>
+PREFIX pav: <http://purl.org/pav/>
+PREFIX prov: <http://www.w3.org/ns/prov#>
+PREFIX bican: <https://identifiers.org/brain-bican/vocab/>
+PREFIX epi: <https://identifiers.org/brain-bican/vocab/draft/>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+SELECT ?dandiset (COUNT(?asset) AS ?assets)
+WHERE {
+  GRAPH <{{graph}}> {
+    ?asset a dandi:Asset ; schema:isPartOf ?v .
+    ?dandiset pav:hasCurrentVersion ?v .
+  }
+}
+GROUP BY ?dandiset
+LIMIT 5000""",
+    },
+    # One dandiset's record: the current version's description and summary.
+    "dandi.dandiset": {
+        "params": {'dandiset': 'iri'},
+        "limit": 1,
+        "query": """PREFIX dandi: <http://schema.dandiarchive.org/>
+PREFIX schema: <http://schema.org/>
+PREFIX pav: <http://purl.org/pav/>
+PREFIX prov: <http://www.w3.org/ns/prov#>
+PREFIX bican: <https://identifiers.org/brain-bican/vocab/>
+PREFIX epi: <https://identifiers.org/brain-bican/vocab/draft/>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+SELECT ?v ?identifier ?name ?version ?description ?citation ?doi ?url ?created ?published
+       ?studyTarget ?protocol ?files ?subjects ?bytes
+       (GROUP_CONCAT(DISTINCT ?licenseValue; separator="; ") AS ?license)
+       (GROUP_CONCAT(DISTINCT ?keyword; separator="; ") AS ?keywords)
+       (GROUP_CONCAT(DISTINCT ?aboutName; separator="; ") AS ?about)
+       (GROUP_CONCAT(DISTINCT ?speciesName; separator="; ") AS ?species)
+       (GROUP_CONCAT(DISTINCT ?approachName; separator="; ") AS ?approach)
+       (GROUP_CONCAT(DISTINCT ?techniqueName; separator="; ") AS ?techniques)
+       (GROUP_CONCAT(DISTINCT ?standardName; separator="; ") AS ?standard)
+       (GROUP_CONCAT(DISTINCT ?variable; separator="; ") AS ?variables)
+WHERE {
+  GRAPH <{{graph}}> {
+    <{{dandiset}}> pav:hasCurrentVersion ?v ; schema:identifier ?identifier .
+    ?v schema:name ?name ; schema:version ?version .
+    OPTIONAL { ?v schema:description ?description }
+    OPTIONAL { ?v schema:citation ?citation }
+    OPTIONAL { ?v dandi:doi ?doi }
+    OPTIONAL { ?v schema:url ?url }
+    OPTIONAL { ?v schema:dateCreated ?created }
+    OPTIONAL { ?v schema:datePublished ?published }
+    OPTIONAL { ?v dandi:studyTarget ?studyTarget }
+    OPTIONAL { ?v dandi:protocol ?protocol }
+    OPTIONAL { ?v schema:license ?licenseValue }
+    OPTIONAL { ?v schema:keywords ?keyword }
+    OPTIONAL { ?v schema:about/schema:name ?aboutName }
+    OPTIONAL {
+      ?v dandi:assetsSummary ?summary .
+      OPTIONAL { ?summary dandi:numberOfFiles ?files }
+      OPTIONAL { ?summary dandi:numberOfSubjects ?subjects }
+      OPTIONAL { ?summary dandi:numberOfBytes ?bytes }
+      OPTIONAL { ?summary dandi:species/schema:name ?speciesName }
+      OPTIONAL { ?summary dandi:approach/schema:name ?approachName }
+      OPTIONAL { ?summary schema:measurementTechnique/schema:name ?techniqueName }
+      OPTIONAL { ?summary dandi:dataStandard/schema:name ?standardName }
+      OPTIONAL { ?summary schema:variableMeasured ?variable }
+    }
+  }
+}
+GROUP BY ?v ?identifier ?name ?version ?description ?citation ?doi ?url ?created ?published
+         ?studyTarget ?protocol ?files ?subjects ?bytes
+LIMIT 1""",
+    },
+    # The current version's contributors: people and organizations, with their
+    # identifier (an ORCID for people), roles and affiliations.
+    "dandi.contributors": {
+        "params": {'dandiset': 'iri'},
+        "limit": 500,
+        "query": """PREFIX dandi: <http://schema.dandiarchive.org/>
+PREFIX schema: <http://schema.org/>
+PREFIX pav: <http://purl.org/pav/>
+PREFIX prov: <http://www.w3.org/ns/prov#>
+PREFIX bican: <https://identifiers.org/brain-bican/vocab/>
+PREFIX epi: <https://identifiers.org/brain-bican/vocab/draft/>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+SELECT ?contributor ?type ?name ?identifier ?inCitation
+       (GROUP_CONCAT(DISTINCT STRAFTER(STR(?role), "datacite/"); separator=", ") AS ?roles)
+       (GROUP_CONCAT(DISTINCT ?affiliationName; separator="; ") AS ?affiliations)
+WHERE {
+  GRAPH <{{graph}}> {
+    <{{dandiset}}> pav:hasCurrentVersion ?v .
+    ?v schema:contributor ?contributor .
+    ?contributor a ?type ; schema:name ?name .
+    OPTIONAL { ?contributor schema:identifier ?identifier }
+    OPTIONAL { ?contributor dandi:includeInCitation ?inCitation }
+    OPTIONAL { ?contributor schema:roleName ?role }
+    OPTIONAL { ?contributor schema:affiliation/schema:name ?affiliationName }
+  }
+}
+GROUP BY ?contributor ?type ?name ?identifier ?inCitation
+LIMIT 500""",
+    },
+    # The dandiset's subjects (loaded with its assets), with how many assets each has.
+    "dandi.subjects": {
+        "params": {'dandiset': 'iri'},
+        "limit": 2000,
+        "query": """PREFIX dandi: <http://schema.dandiarchive.org/>
+PREFIX schema: <http://schema.org/>
+PREFIX pav: <http://purl.org/pav/>
+PREFIX prov: <http://www.w3.org/ns/prov#>
+PREFIX bican: <https://identifiers.org/brain-bican/vocab/>
+PREFIX epi: <https://identifiers.org/brain-bican/vocab/draft/>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+SELECT ?subject ?identifier ?genotype (COUNT(DISTINCT ?asset) AS ?assets)
+       (GROUP_CONCAT(DISTINCT ?speciesName; separator="; ") AS ?species)
+       (GROUP_CONCAT(DISTINCT ?sexName; separator="; ") AS ?sex)
+WHERE {
+  GRAPH <{{graph}}> {
+    ?subject a dandi:Participant ; schema:isPartOf <{{dandiset}}> ; schema:identifier ?identifier .
+    OPTIONAL { ?subject dandi:genotype ?genotype }
+    OPTIONAL { ?subject dandi:species/schema:name ?speciesName }
+    OPTIONAL { ?subject dandi:sex/schema:name ?sexName }
+    OPTIONAL { ?asset prov:wasAttributedTo ?subject }
+  }
+}
+GROUP BY ?subject ?identifier ?genotype
+ORDER BY ?identifier
+LIMIT 2000""",
+    },
+    # The current version's assets: path, size, format, the subject and the age at
+    # the recording, the session, and the download link (the API's, not the blob's).
+    "dandi.assets": {
+        "params": {'dandiset': 'iri'},
+        "limit": 2000,
+        "query": """PREFIX dandi: <http://schema.dandiarchive.org/>
+PREFIX schema: <http://schema.org/>
+PREFIX pav: <http://purl.org/pav/>
+PREFIX prov: <http://www.w3.org/ns/prov#>
+PREFIX bican: <https://identifiers.org/brain-bican/vocab/>
+PREFIX epi: <https://identifiers.org/brain-bican/vocab/draft/>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+SELECT ?asset ?path ?size ?format ?age ?subjectId
+       (SAMPLE(?sessionId) AS ?session) (SAMPLE(?sessionStart) AS ?sessionDate)
+       (SAMPLE(?downloadUrl) AS ?download)
+WHERE {
+  GRAPH <{{graph}}> {
+    <{{dandiset}}> pav:hasCurrentVersion ?v .
+    ?asset a dandi:Asset ; schema:isPartOf ?v ; dandi:path ?path .
+    OPTIONAL { ?asset schema:contentSize ?size }
+    OPTIONAL { ?asset schema:encodingFormat ?format }
+    OPTIONAL { ?asset dandi:age/schema:value ?age }
+    OPTIONAL { ?asset prov:wasAttributedTo/schema:identifier ?subjectId }
+    OPTIONAL { ?asset prov:wasGeneratedBy ?session . ?session a dandi:Session .
+               OPTIONAL { ?session schema:identifier ?sessionId }
+               OPTIONAL { ?session schema:startDate ?sessionStart } }
+    OPTIONAL { ?asset schema:contentUrl ?downloadUrl . FILTER(CONTAINS(STR(?downloadUrl), "api.dandiarchive.org")) }
+  }
+}
+GROUP BY ?asset ?path ?size ?format ?age ?subjectId
+ORDER BY ?path
+LIMIT 2000""",
+    },
+    # How many of each dandiset's assets are Patch-seq recordings (linked).
+    "dandi.patchseq_counts": {
+        "params": {},
+        "limit": 5000,
+        "query": """PREFIX dandi: <http://schema.dandiarchive.org/>
+PREFIX schema: <http://schema.org/>
+PREFIX pav: <http://purl.org/pav/>
+PREFIX prov: <http://www.w3.org/ns/prov#>
+PREFIX bican: <https://identifiers.org/brain-bican/vocab/>
+PREFIX epi: <https://identifiers.org/brain-bican/vocab/draft/>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+SELECT ?dandiset (COUNT(DISTINCT ?asset) AS ?cells)
+WHERE {
+  GRAPH <{{graph}}> { ?recording schema:sameAs ?asset . FILTER(STRSTARTS(STR(?asset), "http://dandiarchive.org/asset/")) }
+  GRAPH <{{graph}}> { ?asset schema:isPartOf ?v . ?dandiset pav:hasCurrentVersion ?v . }
+}
+GROUP BY ?dandiset
+LIMIT 5000""",
+    },
+    # The dandiset's assets that are Patch-seq recordings: the patched cell, its
+    # brain region and the cluster of its cell type mapping.
+    "dandi.patchseq_files": {
+        "params": {'dandiset': 'iri'},
+        "limit": 2000,
+        "query": """PREFIX dandi: <http://schema.dandiarchive.org/>
+PREFIX schema: <http://schema.org/>
+PREFIX pav: <http://purl.org/pav/>
+PREFIX prov: <http://www.w3.org/ns/prov#>
+PREFIX bican: <https://identifiers.org/brain-bican/vocab/>
+PREFIX epi: <https://identifiers.org/brain-bican/vocab/draft/>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+SELECT ?asset ?cell ?cellLabel ?region (SAMPLE(?accession) AS ?cluster)
+WHERE {
+  GRAPH <{{graph}}> { ?recording schema:sameAs ?asset . }
+  GRAPH <{{graph}}> { ?asset schema:isPartOf ?v . <{{dandiset}}> pav:hasCurrentVersion ?v . }
+  GRAPH <{{graph}}> {
+    ?recording prov:wasDerivedFrom ?cell .
+    ?cell a bican:PatchedCell ; rdfs:label ?cellLabel .
+    OPTIONAL { ?cell bican:patched_cell_structure ?region }
+    OPTIONAL { ?mapping epi:about ?cell ; bican:cluster_accession_id ?accession }
+  }
+}
+GROUP BY ?asset ?cell ?cellLabel ?region
+LIMIT 2000""",
+    },
+    # The dandiset's subjects that are Patch-seq donors, with how many Patch-seq
+    # cells each donor has (in all dandisets).
+    "dandi.patchseq_donors": {
+        "params": {'dandiset': 'iri'},
+        "limit": 2000,
+        "query": """PREFIX dandi: <http://schema.dandiarchive.org/>
+PREFIX schema: <http://schema.org/>
+PREFIX pav: <http://purl.org/pav/>
+PREFIX prov: <http://www.w3.org/ns/prov#>
+PREFIX bican: <https://identifiers.org/brain-bican/vocab/>
+PREFIX epi: <https://identifiers.org/brain-bican/vocab/draft/>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+SELECT ?subject ?donor ?donorLabel (COUNT(DISTINCT ?cell) AS ?cells)
+WHERE {
+  GRAPH <{{graph}}> {
+    ?donor schema:sameAs ?subject .
+    FILTER(STRSTARTS(STR(?subject), CONCAT(STR(<{{dandiset}}>), "/subject/")))
+  }
+  GRAPH <{{graph}}> {
+    ?donor rdfs:label ?donorLabel .
+    OPTIONAL { ?cell prov:wasDerivedFrom ?donor ; a bican:PatchedCell . }
+  }
+}
+GROUP BY ?subject ?donor ?donorLabel
+LIMIT 2000""",
     },
 }
