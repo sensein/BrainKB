@@ -70,3 +70,16 @@ after crashes, concurrent-ingestion behavior, or scientific truth of RDF claims.
 Those require separate contracts. For a small synthetic fixture, startup and
 dependency installation should dominate runtime; see the workflow for measured
 timings rather than treating a fixed estimate as a guarantee.
+
+## Staged ingestion (`test_submissions_integration.py`)
+
+Runs `/api/submissions` with the real pipeline worker, the real Postgres store
+(submission records, status history, claims, spaces and memberships) and real
+SPARQL writes; identity, global roles and search indexing are fixtures, as above.
+It covers the fast path (non-curated spaces): load into a new and an existing
+graph, file check, data validation and screening stops, flags answered with
+continue or stop, the worker's claim and resume after a restart, refused moves,
+space write access and visibility of submissions, and a failed load with
+retry-load and cancel-load (the triple store failure is simulated in the test
+process). Each test uses its own schema, space, graph IRIs and upload folder and
+removes them; only generic agent entries stay until the containers are removed.

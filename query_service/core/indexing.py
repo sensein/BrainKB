@@ -119,7 +119,8 @@ async def _all_user_graphs() -> List[str]:
     graphs = []
     for b in rows:
         g = b.get("g", {}).get("value")
-        if g and g not in _SKIP_GRAPHS and "/provenance/delta/" not in g:
+        if (g and g not in _SKIP_GRAPHS and "/provenance/delta/" not in g
+                and not g.startswith("https://brainkb.org/staging/")):
             graphs.append(g)
     return graphs
 

@@ -17,6 +17,7 @@ from core.routers.insert import router as insert_router
 from core.routers.spaces import router as spaces_router
 from core.routers.search import router as search_router
 from core.routers.synthscholar import router as synthscholar_router
+from core.routers.submissions import router as submissions_router
 from core.configuration import load_environment
 from core.database import init_db_pool
 from core.graph_database_connection_manager import initialize_metadata_graph
@@ -69,6 +70,7 @@ app.include_router(insert_router,prefix="/api")
 app.include_router(spaces_router, prefix="/api", tags=["Spaces"])
 app.include_router(search_router, prefix="/api", tags=["Search"])
 app.include_router(synthscholar_router, prefix="/api", tags=["SynthScholar ingest"])
+app.include_router(submissions_router, prefix="/api", tags=["Submissions (staged ingestion)"])
 
 # rapid-release
 app.include_router(rapid_release, prefix="/api/rapid-release", tags=["Rapid release"])
@@ -410,6 +412,11 @@ async def startup_event():
                     except Exception:
                         pass
                     logger.info("Index task table initialized")
+
+                    # Staged ingestion: submission records and their status history
+                    from core.ingestion.store import SUBMISSIONS_DDL
+                    await conn.execute(SUBMISSIONS_DDL)
+                    logger.info("Submission tables initialized")
                     break  # Success, exit retry loop
                 finally:
                     await pool.release(conn)
@@ -471,6 +478,13 @@ async def startup_event():
         await start_worker()
     except Exception as e:
         logger.warning(f"Failed to start indexing worker: {str(e)}. Continuing anyway...")
+
+    # Staged ingestion: start the pipeline and resume submissions left running
+    try:
+        from core.ingestion.pipeline import start_worker as start_submissions_worker
+        await start_submissions_worker()
+    except Exception as e:
+        logger.warning(f"Failed to start the submissions pipeline: {str(e)}. Continuing anyway...")
 
     logger.info("FastAPI startup completed successfully")
 
