@@ -108,6 +108,7 @@ class SubmissionsApiTests(unittest.IsolatedAsyncioTestCase):
                            security.SECRET_KEY, algorithm=security.ALGORITHM)
         self.headers = {"Authorization": f"Bearer {token}"}
         self.is_admin = AsyncMock(return_value=False)
+        self.member_role = AsyncMock(return_value=None)
         self.enqueued = []
         patches = [
             patch.dict(os.environ, {"SUBMISSION_FILES_DIR": tmp.name}),
@@ -117,6 +118,7 @@ class SubmissionsApiTests(unittest.IsolatedAsyncioTestCase):
             patch.object(submissions.sp, "get_space", new_callable=AsyncMock, return_value=SPACE),
             patch.object(submissions.sp, "can_write_space", new_callable=AsyncMock, return_value=(True, "owner")),
             patch.object(submissions.sp, "renamed_graph", new_callable=AsyncMock, return_value=None),
+            patch.object(submissions.sp, "member_role", self.member_role),
             patch.object(submissions.sp, "get_space_for_graph", new_callable=AsyncMock, return_value=SPACE),
             patch.object(submissions.reserved, "check_allowed", new_callable=AsyncMock, return_value=(True, "")),
             patch.object(submissions.pipeline, "enqueue", side_effect=self.enqueued.append),
@@ -247,6 +249,19 @@ class SubmissionsApiTests(unittest.IsolatedAsyncioTestCase):
         self.fs.rows[sid]["submitter"] = "someone@else.org"
         r = await self.client.get(f"/api/submissions/{sid}", headers=self.headers)
         self.assertEqual(r.status_code, 404)
+        self.member_role.return_value = "editor"
+        r = await self.client.get(f"/api/submissions/{sid}", headers=self.headers)
+        self.assertEqual(r.status_code, 404)
+
+    async def test_space_owner_sees_but_does_not_answer(self):
+        sid = (await self.submit()).json()["submission_id"]
+        self.fs.rows[sid]["submitter"] = "someone@else.org"
+        self.member_role.return_value = "owner"
+        r = await self.client.get(f"/api/submissions/{sid}", headers=self.headers)
+        self.assertEqual(r.status_code, 200)
+        r = await self.client.post(f"/api/submissions/{sid}/respond", json={"answer": "continue"},
+                                   headers=self.headers)
+        self.assertEqual(r.status_code, 403)
 
 
 class _NoLock:

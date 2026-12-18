@@ -115,12 +115,15 @@ async def events(submission_id: str) -> List[Dict[str, Any]]:
 
 
 async def list_for(submitter: Optional[str], status: Optional[str] = None,
-                   limit: int = 50, offset: int = 0) -> List[Dict[str, Any]]:
-    """Submissions of one submitter (or all, with submitter=None, for admins)."""
+                   limit: int = 50, offset: int = 0, *, space_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Submissions of one submitter and/or into one space (all, with neither, for admins)."""
     where, args = [], []
     if submitter is not None:
         args.append(submitter)
         where.append(f"submitter = ${len(args)}")
+    if space_id is not None:
+        args.append(space_id)
+        where.append(f"space_id = ${len(args)}")
     if status is not None:
         args.append(status)
         where.append(f"status = ${len(args)}")

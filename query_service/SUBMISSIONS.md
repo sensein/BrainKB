@@ -10,11 +10,16 @@ Code: `core/ingestion/` (states, checks, storage, pipeline) and `core/routers/su
 | Method and path | Who | What |
 |---|---|---|
 | POST `/api/submissions` | submitter (write access to the space) | 1 Submit: multipart form with `space_slug`, `graph_iri`, `files`, `human_subjects`, `policy_consent`; optional `validator` (SHACL, Turtle), `provenance` (JSON), `license`, `data_model`, `deidentified`, `approval_reference`, `graph_description`, `revision_of` |
-| GET `/api/submissions` | submitter; admins with `all=true` | list, optionally by `status` |
-| GET `/api/submissions/{id}` | submitter, admins | status, reports of each step, status history |
+| GET `/api/submissions` | submitter; space owners with `space=<slug>`; admins with `all=true` | list, optionally by `status` |
+| GET `/api/submissions/{id}` | submitter, owners of the destination space, admins | status, reports of each step, status history |
 | POST `/api/submissions/{id}/respond` | submitter | 6 Respond: `{"answer": "continue" \| "stop", "note": ...}` |
 | POST `/api/submissions/{id}/withdraw` | submitter | withdraw during review |
 | POST `/api/submissions/{id}/{orphan,unorphan,remove,retry-load,cancel-load}` | admins | 9-13 |
+
+Who sees what: the **submitter** sees and answers their own submissions; the **owners of the
+destination space** (directly or through a space above it) see every submission into it, but
+don't answer flags; **admins** see all and run the admin actions. Editors and viewers of a space
+don't see others' submissions.
 
 ## What runs
 

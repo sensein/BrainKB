@@ -483,11 +483,51 @@ WHERE {{ GRAPH <{PROVENANCE_GRAPH}> {{ ?s ?p ?o FILTER(STRSTARTS(STR(?s), "{pref
 
         mine = (await self.client.get("/api/submissions", headers=self.headers())).json()["submissions"]
         self.assertEqual([s["submission_id"] for s in mine], [sid])
+        self.assertEqual((await self.client.get("/api/submissions?space=no-such-space",
+                                                headers=self.headers())).status_code, 404)
         self.assertEqual((await self.get(sid, user=ADMIN))["submission_id"], sid)
         everyone = (await self.client.get("/api/submissions?all=true", headers=self.headers(ADMIN))).json()
         self.assertIn(sid, [s["submission_id"] for s in everyone["submissions"]])
         self.assertEqual((await self.admin(sid, "orphan", user=OWNER)).status_code, 403)
         await self.respond(sid, "stop")
+
+    async def test_space_owner_sees_submissions_into_the_space_but_does_not_answer(self):
+        await spaces.add_member(self.space["space_id"], EDITOR, "editor")
+        await spaces.add_member(self.space["space_id"], VIEWER, "viewer")
+        sid = await self.submit_ok(PHONE, user=EDITOR)
+        self.assertEqual((await self.wait(sid))["status"], "awaiting_submitter")
+
+        # the owner (OWNER created the space) sees it and lists the space's submissions
+        self.assertEqual((await self.get(sid, user=OWNER))["submitter"], EDITOR)
+        listed = await self.client.get(f"/api/submissions?space={self.space['slug']}", headers=self.headers(OWNER))
+        self.assertEqual([s["submission_id"] for s in listed.json()["submissions"]], [sid])
+        # it isn't one of the owner's own submissions
+        mine = await self.client.get("/api/submissions", headers=self.headers(OWNER))
+        self.assertEqual(mine.json()["submissions"], [])
+        # only the submitter answers the flag
+        self.assertEqual((await self.respond(sid, "continue", user=OWNER)).status_code, 403)
+        self.assertEqual((await self.admin(sid, "orphan", user=OWNER)).status_code, 403)
+
+        # other members of the space and outsiders don't see it
+        for who in (VIEWER, OTHER):
+            response = await self.client.get(f"/api/submissions/{sid}", headers=self.headers(who))
+            self.assertEqual(response.status_code, 404, who)
+            response = await self.client.get(f"/api/submissions?space={self.space['slug']}", headers=self.headers(who))
+            self.assertEqual(response.status_code, 403, who)
+        self.assertEqual((await self.respond(sid, "continue", user=EDITOR)).status_code, 200)
+        self.assertEqual((await self.wait(sid))["status"], "ingested")
+
+    async def test_owner_of_a_parent_space_sees_submissions_into_its_subspaces(self):
+        child_slug = "it-" + uuid.uuid4().hex[:12]
+        self.space_slugs.append(child_slug)
+        child = await spaces.create_space(child_slug, "Subspace", None, EDITOR,
+                                          parent_space_id=self.space["space_id"])
+        graph = self.new_graph()
+        sid = await self.submit_ok(CLEAN, user=EDITOR, space=child, graph=graph)
+        self.assertEqual((await self.wait(sid))["status"], "ingested")
+        self.assertEqual((await self.get(sid, user=OWNER))["submitter"], EDITOR)
+        response = await self.client.get(f"/api/submissions/{sid}", headers=self.headers(OTHER))
+        self.assertEqual(response.status_code, 404)
 
     # -- 11. a failed load and the admin actions -------------------------------------------
     async def _failed_load(self, graph):

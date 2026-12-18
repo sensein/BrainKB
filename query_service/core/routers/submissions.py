@@ -178,18 +178,40 @@ def _public_view(rec: dict) -> dict:
     return out
 
 
+async def _is_space_owner(space_id: str, me: str) -> bool:
+    """Owner of the space, directly or through a space above it."""
+    return await sp.member_role(space_id, me) == "owner"
+
+
+async def _can_see(rec: dict, me: str) -> bool:
+    """The submitter, the destination space's owners, and admins can see a submission."""
+    return (rec["submitter"] == me or await rbac.is_admin(me)
+            or await _is_space_owner(rec["space_id"], me))
+
+
 async def _get_visible(submission_id: str, me: str) -> dict:
     rec = await store.get(submission_id)
-    if rec is None or (rec["submitter"] != me and not await rbac.is_admin(me)):
+    if rec is None or not await _can_see(rec, me):
         raise HTTPException(404, "submission not found")
     return rec
 
 
+async def _get_own(submission_id: str, me: str, action: str) -> dict:
+    """Only the submitter answers flags or withdraws. Others who can see the submission
+    get 403; everyone else 404, so its existence isn't revealed."""
+    rec = await _get_visible(submission_id, me)
+    if rec["submitter"] != me:
+        raise HTTPException(403, f"only the submitter can {action}")
+    return rec
+
+
 @router.get("/submissions", dependencies=[Depends(require_scopes(["read"]))],
-            summary="Your submissions (admins: all=true for everyone's)")
+            summary="Your submissions; space=<slug> for everyone's into a space you own; "
+                    "admins: all=true for everyone's")
 async def list_submissions(
     user: Annotated[LoginUserIn, Depends(get_current_user)],
     status_: Annotated[Optional[str], Query(alias="status")] = None,
+    space: Annotated[Optional[str], Query(description="Slug of a space you own")] = None,
     all: bool = False,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
@@ -197,7 +219,16 @@ async def list_submissions(
     me = _agent(user)
     if all and not await rbac.is_admin(me):
         raise HTTPException(403, "only admins can see all submissions")
-    rows = await store.list_for(None if all else me, status_, limit, offset)
+    space_id = None
+    if space is not None:
+        found = await sp.get_space(space)
+        if not found:
+            raise HTTPException(404, "space not found")
+        if not (await rbac.is_admin(me) or await _is_space_owner(found["space_id"], me)):
+            raise HTTPException(403, "only the space's owners and admins can see its submissions")
+        space_id = found["space_id"]
+    submitter = None if (all or space_id) else me
+    rows = await store.list_for(submitter, status_, limit, offset, space_id=space_id)
     return {"submissions": [_public_view(r) for r in rows]}
 
 
@@ -232,9 +263,7 @@ async def _move(rec: dict, new: State, me: str, **kw):
              summary="Continue or stop after flags (one answer for all flags of the step)")
 async def respond(submission_id: str, body: Response, user: Annotated[LoginUserIn, Depends(get_current_user)]):
     me = _agent(user)
-    rec = await store.get(submission_id)
-    if rec is None or rec["submitter"] != me:
-        raise HTTPException(404, "submission not found")
+    rec = await _get_own(submission_id, me, "respond")
     if rec["status"] != State.AWAITING_SUBMITTER.value:
         raise HTTPException(409, f"the submission is {rec['status']}, not waiting for you")
     asked_by = State(rec["waiting_after"])
@@ -252,9 +281,7 @@ async def respond(submission_id: str, body: Response, user: Annotated[LoginUserI
              summary="Withdraw your submission while it is in review")
 async def withdraw(submission_id: str, user: Annotated[LoginUserIn, Depends(get_current_user)]):
     me = _agent(user)
-    rec = await store.get(submission_id)
-    if rec is None or rec["submitter"] != me:
-        raise HTTPException(404, "submission not found")
+    rec = await _get_own(submission_id, me, "withdraw")
     if rec["status"] != State.IN_REVIEW.value:
         raise HTTPException(409, f"the submission is {rec['status']}, not in review")
     return await _move(rec, State.STOPPED_BY_SUBMITTER, me, reason="withdrawn by the submitter")
