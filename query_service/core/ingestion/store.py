@@ -185,7 +185,7 @@ async def claim(submission_id: str, stale_seconds: float = 600) -> Optional[Dict
             """
             UPDATE submissions SET claimed_at = $2
             WHERE submission_id = $1 AND status = ANY($3::text[])
-              AND (claimed_at IS NULL OR claimed_at < $2 - $4)
+              AND (claimed_at IS NULL OR claimed_at < $2::double precision - $4::double precision)
             RETURNING *
             """,
             submission_id, now, [s.value for s in RUNNING], stale_seconds,
