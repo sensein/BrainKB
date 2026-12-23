@@ -26,6 +26,8 @@ from core import rbac
 SYSTEM_RESERVED_PREFIXES: Tuple[str, ...] = (
     "https://brainkb.org/metadata/",
     "https://brainkb.org/provenance/",
+    "https://brainkb.org/staging/",                 # staged ingestion (core/ingestion)
+    "https://brainkb.org/submissions-provenance/",  # submission records
 )
 MATCH_TYPES = ("exact", "prefix")
 
@@ -38,7 +40,7 @@ def normalize(iri: str) -> str:
 
 def _system_entry(prefix: str) -> Dict[str, Any]:
     return {"id": None, "iri": prefix, "match_type": "prefix", "system": True,
-            "reason": "BrainKB system graph (registry / provenance)", "space_slug": None}
+            "reason": "BrainKB system graph (registry / provenance / staging)", "space_slug": None}
 
 
 def _system_hit(iri: str) -> Optional[Dict[str, Any]]:
