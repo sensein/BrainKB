@@ -99,6 +99,15 @@ class FileCheckTests(unittest.TestCase):
         self.assertEqual([f.file for f in findings], ["one.ttl", "two.ttl"])
         self.assertTrue(all(f.check == "parse" for f in findings))
 
+    def test_parse_error_gives_line_and_reason_but_not_the_text(self):
+        bad_ttl = '@prefix ex: <https://example.org/> .\nex:a ex:p "SSN 123-45-6789 .\n'
+        bad_nt = '<https://example.org/a> <https://example.org/p> "SSN 123-45-6789 .\n'
+        findings, _ = check_files([ttl(bad_ttl, "a.ttl"), ttl(bad_nt, "b.nt")])
+        self.assertEqual([f.check for f in findings], ["parse", "parse"])
+        self.assertIn("line 2", findings[0].message)
+        for f in findings:
+            self.assertNotIn("123-45-6789", f.message)
+
     def test_jsonld_context_allow_list(self):
         doc = {"@context": "https://evil.example/ctx.jsonld", "@id": "https://example.org/a",
                "https://example.org/p": "v"}

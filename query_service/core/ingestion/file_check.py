@@ -43,6 +43,16 @@ class UploadedFile:
         return self.name.rsplit(".", 1)[-1].lower() if "." in self.name else ""
 
 
+def _parse_error(e: Exception) -> str:
+    """Where and why parsing failed, never the file's text (rdflib puts a piece of it in its errors)."""
+    why = getattr(e, "_why", None)  # Turtle: rdflib's BadSyntax
+    if why is not None and isinstance(getattr(e, "lines", None), int):
+        return f": line {e.lines + 1}: {why}"
+    if isinstance(e, json.JSONDecodeError):
+        return f": line {e.lineno}, column {e.colno}: {e.msg}"
+    return ""
+
+
 def parser_for(name: str) -> Optional[str]:
     ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
     return DATA_FORMATS.get(ext)
@@ -161,7 +171,7 @@ def _check_one(f: UploadedFile, allowed: Sequence[str], into: Graph) -> List[Fin
     try:
         ds.parse(data=text, format=parser, publicID=RELATIVE_BASE)
     except Exception as e:  # rdflib raises many exception types for syntax errors
-        return block("parse", f"the file does not parse as {FORMAT_NAMES[parser]}: {str(e)[:300]}")
+        return block("parse", f"the file does not parse as {FORMAT_NAMES[parser]}{_parse_error(e)}")
     finally:
         rdflib_log.setLevel(level)
 
