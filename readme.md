@@ -32,7 +32,7 @@ nano .env  # or use your preferred editor
 
 #### 2. Start Services
 
-**Recommended: Use the wrapper script (includes Ollama setup + pgAdmin config):**
+**Recommended: Use the wrapper script (includes Ollama setup):**
 ```bash
 chmod +x start_services.sh
 ./start_services.sh
@@ -54,7 +54,7 @@ Once started, services are accessible at:
     `query_service/RBAC_MODEL.md`). Accepts both SSO (RS256/JWKS) and legacy
     HS256 tokens.
   - **Search**: hybrid full-text search — Postgres locator index (aware of
-    workspace + visibility) finds subjects, data is fetched from Oxigraph. Results
+    workspace + visibility) finds subjects, data is fetched from the graph database. Results
     are access-filtered (anonymous sees public only).
   - **SynthScholar review ingest** (`/api/synthscholar/reviews`): upload the output
     directory of a SynthScholar run (the synthscholar skill) into a space. Its graph,
@@ -74,8 +74,8 @@ Once started, services are accessible at:
     the unified `brainkb` Postgres database. See `env.template` for the
     optional API keys (OpenRouter, NCBI, Semantic Scholar, CORE).
   - `format=pdf` export renders a review's Markdown to PDF (pandoc + Typst).
-- **Oxigraph SPARQL**: `http://localhost:7878/` (password protected) graph database
-- **pgAdmin**: `http://localhost:5051/`
+- **Graph database**: QLever, reached through the BrainKB Storage API (deployed separately; set `STORAGE_API_URL` and the tokens in `.env`)
+- **PostgreSQL and pgAdmin**: run next to QLever, from sensein/qlever_database
 - **User management service (FastAPI)**: `http://localhost:8004`
   - Canonical **identity** service: user profiles, roles/RBAC, and OAuth sign-in
     (Globus / ORCID / GitHub). One canonical user; the credential row is linked to

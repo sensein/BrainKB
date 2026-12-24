@@ -17,13 +17,17 @@
 # @Software: PyCharm
 
 from fastapi import APIRouter, HTTPException
-from core.graph_database_connection_manager import fetch_data_gdb_async, check_named_graph_exists
+from core.graph_database_connection_manager import (
+    fetch_data_gdb_async, fetch_user_query_async, check_named_graph_exists,
+)
+from core.spaces import readable_graphs_for
 import logging
 from typing import Annotated
 from core.models.user import LoginUserIn
 from core.security import get_current_user, require_scopes
 from core.shared import taxonomy_postprocessing
 from core import rbac
+from core.federated import uses_service
 from fastapi import Depends
 from pydantic import BaseModel, root_validator
 from typing import List
@@ -98,29 +102,45 @@ async def get_named_graphs(user: Annotated[LoginUserIn, Depends(get_current_user
 
 
 @router.get("/query/sparql/",
-            dependencies=[Depends(require_scopes(["admin"]))],
-            summary="Run an arbitrary SPARQL query (admin only)",
+            dependencies=[Depends(require_scopes(["read"]))],
+            summary="Run a SPARQL query on the graphs you may read",
             description=(
-                "Executes a caller-supplied SPARQL query against the graph database. "
-                "This is a powerful, unrestricted capability, so it is gated to the "
-                "**admin** scope only — deliberately NOT the default 'read' scope that "
-                "the fixed-shape read endpoints (e.g. /query/taxonomy, /query/"
-                "registered-named-graphs) use."
+                "Executes a caller-supplied SPARQL query.\n\n"
+                "- **Admins** (`sparql_admin`) query every graph.\n"
+                "- **Everyone else** queries only the graphs they may read: all public graphs, "
+                "plus the graphs of private spaces they are a member of. Other graphs are "
+                "empty for the query, and `FROM` / `FROM NAMED` are refused.\n"
+                "- A query that uses `SERVICE` (a federated query) needs the Analyst role or "
+                "the `sparql_federated` capability, and the endpoint must be on the allowed list.\n\n"
+                "The graph database also checks the query: it adds a `LIMIT` when missing and "
+                "refuses very large or runaway queries."
             ),
             )
 async def sparql_query(
     user: Annotated[LoginUserIn, Depends(get_current_user)], sparql_query: str
 ):
-    # Authorization is role-based: arbitrary SPARQL requires the sparql_admin
-    # capability (Admin/SuperAdmin). The JWT scope only gates API access.
+    # Authorization is role-based; the JWT scope only gates API access.
     try:
         email = user["email"]
     except (KeyError, TypeError, IndexError):
         email = None
-    if not await rbac.has_capability(email, rbac.SPARQL_ADMIN):
-        raise HTTPException(status_code=403, detail="Arbitrary SPARQL requires an Admin/SuperAdmin role.")
-    response = await fetch_data_gdb_async(sparql_query)
-    return response
+    caps = await rbac.capabilities(email)
+    # A federated query (SERVICE) sends BrainKB data to another server, so it needs
+    # its own capability: the Analyst role, an admin, or a grant.
+    federated = uses_service(sparql_query)
+    if federated and rbac.SPARQL_FEDERATED not in caps:
+        raise HTTPException(status_code=403,
+                            detail="Federated queries (SERVICE) need the Analyst role or the sparql_federated capability.")
+    if rbac.SPARQL_ADMIN in caps:
+        return await fetch_data_gdb_async(sparql_query)         # admins: every graph
+    # Everyone else: only the graphs they may read, with a token that has no admin rights.
+    try:
+        graphs = await readable_graphs_for(email)
+    except RuntimeError as e:
+        raise HTTPException(status_code=503, detail=f"Cannot work out which graphs you may read: {e}")
+    if not graphs:
+        raise HTTPException(status_code=403, detail="There are no graphs you may query.")
+    return await fetch_user_query_async(sparql_query, graphs, federated)
 
 @router.get("/query/taxonomy",
             dependencies=[Depends(require_scopes(["read"]))],)

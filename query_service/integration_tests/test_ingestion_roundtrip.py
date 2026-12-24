@@ -1,4 +1,4 @@
-"""Real PostgreSQL/Oxigraph tests; identity and global roles are test fixtures."""
+"""Real PostgreSQL and Storage API (QLever) tests; identity and global roles are test fixtures."""
 
 import ast
 import asyncio
@@ -20,12 +20,35 @@ os.environ.setdefault("QUERY_SERVICE_JWT_SECRET_KEY", "brainkb-local-test-secret
 
 import asyncpg
 import httpx
+
+
+def storage_tokens():
+    """Create the three Storage API tokens query_service needs, unless they are already set.
+    Uses the admin login of the disposable Storage API (STORAGE_API_ADMIN_PASSWORD)."""
+    if os.getenv("BRAINKB_INTEGRATION") != "1":
+        return
+    url = os.environ["STORAGE_API_URL"].rstrip("/")
+    login = {"username": os.getenv("STORAGE_API_ADMIN_USER", "admin"),
+             "password": os.environ["STORAGE_API_ADMIN_PASSWORD"], "expires_in_days": 1}
+    for name, scopes in (("STORAGE_API_TOKEN", ["read", "write", "admin"]),
+                         ("STORAGE_API_USER_TOKEN", ["read"]),
+                         ("STORAGE_API_ANALYST_TOKEN", ["read", "analyst"])):
+        if not os.getenv(name):
+            r = httpx.post(f"{url}/auth/tokens", json={**login, "name": "integration-tests", "scopes": scopes}, timeout=30)
+            if r.status_code >= 300:
+                raise RuntimeError(f"Storage API refused a token for {name}: {r.status_code} {r.text}")
+            os.environ[name] = r.json()["token"]
+
+
+storage_tokens()
+
 from fastapi import FastAPI
 from jose import jwt
-from rdflib import Graph, Literal, RDF, URIRef
+from rdflib import Graph, Literal, RDF, URIRef, XSD
 from rdflib.compare import isomorphic
 
-from core import database, security, spaces
+from core import database, rbac, security, spaces, storage_api
+from core import graph_database_connection_manager as gdb
 from core.provenance import (
     BRAINKB,
     PROV,
@@ -35,7 +58,6 @@ from core.provenance import (
     delta_graph_for,
 )
 from core.routers import insert, query
-from core.shared import get_oxigraph_endpoint
 
 FIXTURE = """@prefix ex: <https://example.org/brainkb-test/> .
 @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
@@ -103,9 +125,9 @@ class IngestionRoundTripTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.assertIn(database.DB_SETTINGS["host"], ("127.0.0.1", "localhost"))
         self.assertEqual(database.DB_SETTINGS["database"], "brainkb_integration")
-        self.assertIn(
-            get_oxigraph_endpoint(),
-            ("http://127.0.0.1:17878/store", "http://localhost:17878/store"),
+        self.assertTrue(
+            storage_api.graph_endpoint().startswith(("http://127.0.0.1:", "http://localhost:")),
+            "the Storage API must be a local, disposable one",
         )
         # Dedicated schema confines relational cleanup to this run.
         self.schema = "integration_" + uuid.uuid4().hex
@@ -143,6 +165,11 @@ class IngestionRoundTripTests(unittest.IsolatedAsyncioTestCase):
         )
         self.role.start()
         self.addCleanup(self.role.stop)
+        self.caps = patch.object(
+            rbac, "capabilities", new_callable=AsyncMock, return_value=set(rbac.ALL_CAPS)
+        )
+        self.caps.start()
+        self.addCleanup(self.caps.stop)
         # Search indexing is outside this test's persistence/provenance scope.
         self.index = patch("core.indexing.enqueue_ingest", new_callable=AsyncMock)
         self.index.start()
@@ -182,11 +209,7 @@ class IngestionRoundTripTests(unittest.IsolatedAsyncioTestCase):
             algorithm=security.ALGORITHM,
         )
         self.headers = {"Authorization": f"Bearer {token}"}
-        async with httpx.AsyncClient(timeout=10) as client:
-            ready = await client.get(
-                get_oxigraph_endpoint().replace("/store", "/query"), params={"query": "ASK {}"}
-            )
-            ready.raise_for_status()
+        self.assertTrue(gdb.test_connection(), "the Storage API is not ready")
         response = await self.api_request(
             "POST",
             "/api/register-named-graph",
@@ -202,29 +225,21 @@ class IngestionRoundTripTests(unittest.IsolatedAsyncioTestCase):
             if task:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
-        async with httpx.AsyncClient(timeout=10) as client:
-            for graph in [self.graph, self.graph + "wrong/"] + [
-                delta_graph_for(job) for job in self.jobs
-            ]:
-                response = await client.delete(get_oxigraph_endpoint(), params={"graph": graph})
-                if response.status_code not in (200, 204, 404):
-                    response.raise_for_status()
-            # Delete only the registry entry and provenance minted for this run.
-            prefixes = [
-                f"https://brainkb.org/prov/{kind}/{job}"
-                for job in self.jobs
-                for kind in ("activity", "bundle", "file", "delta")
-            ]
-            update = f"DELETE WHERE {{ GRAPH <https://brainkb.org/metadata/named-graph> {{ <{self.graph}> ?p ?o }} }};"
-            for prefix in prefixes:
-                update += f"""DELETE {{ GRAPH <{PROVENANCE_GRAPH}> {{ ?s ?p ?o }} }}
-WHERE {{ GRAPH <{PROVENANCE_GRAPH}> {{ ?s ?p ?o FILTER(STRSTARTS(STR(?s), "{prefix}")) }} }};"""
-            response = await client.post(
-                get_oxigraph_endpoint().replace("/store", "/update"),
-                content=update,
-                headers={"Content-Type": "application/sparql-update"},
-            )
-            response.raise_for_status()
+        graphs = [self.graph, self.graph + "wrong/"] + [delta_graph_for(job) for job in self.jobs]
+        update = " ;\n".join(f"DROP SILENT GRAPH <{graph}>" for graph in graphs)
+        # Delete only the registry entry and provenance minted for this run.
+        update += f" ;\nDELETE WHERE {{ GRAPH <https://brainkb.org/metadata/named-graph> {{ <{self.graph}> ?p ?o }} }}"
+        prefixes = [
+            f"https://brainkb.org/prov/{kind}/{job}"
+            for job in self.jobs
+            for kind in ("activity", "bundle", "file", "delta")
+        ]
+        for prefix in prefixes:
+            update += f""" ;
+DELETE {{ GRAPH <{PROVENANCE_GRAPH}> {{ ?s ?p ?o }} }}
+WHERE {{ GRAPH <{PROVENANCE_GRAPH}> {{ ?s ?p ?o FILTER(STRSTARTS(STR(?s), "{prefix}")) }} }}"""
+        response = await gdb.sparql_update_response(update)
+        response.raise_for_status()
         async with self.pool.acquire() as conn:
             await conn.execute(f'DROP SCHEMA IF EXISTS "{self.schema}" CASCADE')
         await self.pool.close()
@@ -280,11 +295,12 @@ WHERE {{ GRAPH <{PROVENANCE_GRAPH}> {{ ?s ?p ?o FILTER(STRSTARTS(STR(?s), "{pref
                 if item["type"] == "uri":
                     terms.append(URIRef(item["value"]))
                 else:
-                    terms.append(
-                        Literal(
-                            item["value"], lang=item.get("xml:lang"), datatype=item.get("datatype")
-                        )
-                    )
+                    # QLever stores whole numbers natively and returns them as xsd:int,
+                    # whatever integer type was loaded. The value is unchanged.
+                    datatype = item.get("datatype")
+                    if datatype == str(XSD.int):
+                        datatype = str(XSD.integer)
+                    terms.append(Literal(item["value"], lang=item.get("xml:lang"), datatype=datatype))
             result.add(tuple(terms))
         return result
 

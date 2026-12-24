@@ -26,9 +26,6 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 12
-      oxigraph:
-        image: ghcr.io/oxigraph/oxigraph:0.4.0-rc.1
-        ports: ['17878:7878']
     defaults:
       run:
         working-directory: query_service
@@ -41,11 +38,8 @@ jobs:
       JWT_POSTGRES_DATABASE_NAME: brainkb_integration
       JWT_POSTGRES_DATABASE_USER: brainkb_test
       JWT_POSTGRES_DATABASE_PASSWORD: disposable-test-password
-      GRAPHDATABASE_HOSTNAME: http://127.0.0.1:17878
-      GRAPHDATABASE_PORT: '17878'
-      GRAPHDATABASE_TYPE: OXIGRAPH
-      GRAPHDATABASE_USERNAME: test
-      GRAPHDATABASE_PASSWORD: test
+      STORAGE_API_URL: http://127.0.0.1:18080
+      STORAGE_API_ADMIN_PASSWORD: disposable-test-password
       TRACK_TRIPLE_DELTAS: 'true'
     steps:
       - uses: actions/checkout@v4
@@ -56,13 +50,24 @@ jobs:
         run: |
           python -m pip install -r requirements.txt
           python -m pip install pytest PyYAML requests python-dotenv
-      - name: Wait for Oxigraph
+      # The graph database: QLever behind the BrainKB Storage API, built from its own repository.
+      - uses: actions/checkout@v4
+        with:
+          repository: sensein/qlever_database
+          path: storage
+      - name: Start the Storage API
+        working-directory: storage
+        env:
+          QLEVER_ACCESS_TOKEN: disposable-test-token
+          ADMIN_PASSWORD: disposable-test-password
+          POSTGRES_PASSWORD: disposable-test-password
+          API_PORT: '18080'
+          QLEVER_PORT: '17001'
+          QLEVER_MEMORY: 4G
+          QLEVER_CACHE: 1G
         run: |
-          for attempt in $(seq 1 30); do
-            if curl --fail --silent --get --data-urlencode 'query=ASK {}' http://127.0.0.1:17878/query; then exit 0; fi
-            sleep 1
-          done
-          exit 1
+          docker compose -p brainkb-storage up -d --build --wait
+          curl --fail --silent http://127.0.0.1:18080/health
       - name: Exercise ingestion and provenance twice
         run: |
           python -m pytest integration_tests -q --junitxml=integration-results.xml
@@ -89,7 +94,7 @@ jobs:
         if: failure()
         run: |
           docker logs '${{ job.services.postgres.id }}' > postgres.log 2>&1
-          docker logs '${{ job.services.oxigraph.id }}' > oxigraph.log 2>&1
+          docker compose -p brainkb-storage logs > storage.log 2>&1
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -97,5 +102,5 @@ jobs:
           path: |
             query_service/integration-results.xml
             query_service/postgres.log
-            query_service/oxigraph.log
+            query_service/storage.log
             query_service/fault-*.log
