@@ -95,7 +95,7 @@ _running_job_tasks: Dict[str, asyncio.Task] = {}
 # Configuration constants
 MAX_FILE_SIZE_BYTES = int(1.5 * 1024 * 1024 * 1024)  # 1.5 GB
 MAX_RAW_SIZE_BYTES = MAX_FILE_SIZE_BYTES
-JOB_BASE_DIR = "/tmp/oxigraph_jobs"  # Default directory for temporary job files
+JOB_BASE_DIR = "/tmp/brainkb_ingest_jobs"  # Default directory for temporary job files
 
 # Get default graph from configuration
 # load_environment() is now robust and handles Docker environments gracefully
@@ -748,7 +748,7 @@ async def _run_ingest_job_body(
             logger.error(f"[run_ingest_job] Failed to verify job {job_id} status in finally block: {e}", exc_info=True)
 
         # Clean up temporary job files. Uploads can be up to 1.5 GB each and were
-        # previously never removed, so /tmp/oxigraph_jobs grew unbounded. The recovery
+        # previously never removed, so /tmp/brainkb_ingest_jobs grew unbounded. The recovery
         # path only marks jobs as 'error' (it does not reprocess these files), so it is
         # safe to remove them once the job has reached a terminal state.
         try:

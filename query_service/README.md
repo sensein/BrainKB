@@ -1,7 +1,7 @@
 # Query Service
 
 FastAPI service for querying **and** ingesting BrainKB knowledge graphs in the
-graph database (Oxigraph), with W3C PROV-O provenance and team-owned
+graph database (QLever, through the BrainKB Storage API), with W3C PROV-O provenance and team-owned
 private/public spaces.
 
 ## Features
@@ -11,10 +11,10 @@ private/public spaces.
 - [x] SPARQL query endpoints (registered graphs, taxonomy, arbitrary query — admin only)
 - [x] Bulk RDF ingestion into named graphs (file + raw), run as background jobs
 - [x] Job tracking: live status, processing history, progress, crash recovery
-- [x] Native **PROV-O provenance** in Oxigraph (ingestion / recovery activities)
+- [x] Native **PROV-O provenance** in the graph database (ingestion / recovery activities)
 - [x] **Triple-level delta tracking** — per-job delta graphs + query/compare endpoints
 - [x] **Spaces** — owner-controlled, private/public containers of named graphs
-- [x] **Search** — hybrid Postgres-locator + Oxigraph-data, access-filtered by space
+- [x] **Search** — hybrid Postgres-locator + graph-database data, access-filtered by space
 
 ## Auth & scopes
 
@@ -184,7 +184,7 @@ Ingestion is **submit-and-forget**: the request saves data to disk, creates a
 background (concurrent file uploads + batched DB writes) and the client polls job
 status. A per-worker **resource-safety cap** (`MAX_CONCURRENT_INGEST_JOBS`, default
 3) bounds how many jobs process at once so a burst of submissions can't exhaust
-memory / the DB pool / Oxigraph and crash the process — excess jobs simply wait as
+memory / the DB pool / the graph database and crash the process — excess jobs simply wait as
 `pending` until a slot frees (backpressure, no queue rework). Search indexing is
 then queued separately in the background.
 
@@ -228,7 +228,7 @@ See [SPACES_MODEL.md](SPACES_MODEL.md).
 Hybrid design: **Postgres** holds a full-text **locator index** (`graph_search_index`:
 subject + text + named graph + owning space), populated at ingest. A search runs in
 Postgres (fast, filtered by space visibility/membership), then the matched subjects'
-triples are fetched from **Oxigraph** (the source of truth). Anonymous → public
+triples are fetched from the **graph database** (the source of truth). Anonymous → public
 spaces only; authenticated → public + own/member spaces (+ legacy). Pass `space` to
 scope to one workspace, omit for a full search. Private data is never returned to
 non-members — the filter is enforced in the locator query.
@@ -241,7 +241,7 @@ atomic cross-worker claim, restart recovery) and the job completes immediately. 
 ## Architecture notes
 
 - **Postgres** holds identity/teams/enforcement (JWT users, jobs, spaces/members/graphs).
-- **Oxigraph** holds all knowledge-graph data, PROV-O provenance, per-job delta
+- The **graph database** (QLever, through the Storage API) holds all knowledge-graph data, PROV-O provenance, per-job delta
   graphs, and a mirror of each space manifest — the graph database is the source of
   truth for graph data and provenance.
 
@@ -250,14 +250,14 @@ atomic cross-worker claim, restart recovery) and the job completes immediately. 
 From `query_service/`, install `requirements.txt` plus `pytest`, `PyYAML`,
 `requests`, and `python-dotenv`, then run `python -m pytest core/tests -q`.
 The same command runs on pull requests in GitHub Actions. The ingestion/query API
-tests use a synthetic RDF fixture and replace Postgres, Oxigraph, and identity
+tests use a synthetic RDF fixture and replace Postgres, the graph database, and identity
 lookups with local test doubles. They check that submission saves the exact
 payload and creates a pending job, rejects unregistered graphs and identity
 impersonation, and does not list a private graph to a non-member.
 
-These tests do **not** prove that a background job writes RDF to Oxigraph or
+These tests do **not** prove that a background job writes RDF to the graph database or
 that provenance survives a database round trip. A separate integration suite
-with disposable Postgres and Oxigraph services is still needed for that.
+with disposable Postgres and Storage API services is still needed for that.
 
 ### Acknowledgements
 Special thanks to the authors of the resources below who helped with some best practices.

@@ -1,6 +1,6 @@
 """Stored queries: only declared, validated parameters reach the SPARQL; the graph
 must belong to a space the caller may read; anonymous results are cached only for
-spaces anyone may read. Offline fakes for the space store and Oxigraph."""
+spaces anyone may read. Offline fakes for the space store and the graph database."""
 import asyncio
 import unittest
 from unittest.mock import patch
