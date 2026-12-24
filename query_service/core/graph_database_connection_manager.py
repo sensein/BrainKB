@@ -182,6 +182,23 @@ async def graph_store_post_response(graph_iri: str, payload: bytes, content_type
                                  auth=get_oxigraph_auth())
 
 
+def graph_store_endpoint() -> str:
+    """Where uploaded files go, for the job record: the database's Graph Store address."""
+    if storage_api.enabled(_get_cached_env()):
+        return f"{(_get_cached_env().get('STORAGE_API_URL') or '').rstrip('/')}/graph"
+    return get_oxigraph_endpoint()
+
+
+async def upload_to_graph(client: httpx.AsyncClient, graph: str, payload: bytes, content_type: str,
+                          timeout: float = 600.0) -> httpx.Response:
+    """Ingest: add one file's triples to a named graph. `client` is the job's shared connection pool,
+    used for Oxigraph; the Storage API call carries its own token."""
+    if storage_api.enabled(_get_cached_env()):
+        return await storage_api.graph_post_response(graph, payload, content_type, timeout)
+    return await client.post(f"{get_oxigraph_endpoint()}?graph={graph}", content=payload,
+                             headers={"Content-Type": content_type}, auth=get_oxigraph_auth())
+
+
 def test_connection():
     """
         Check if the SPARQL response indicates a successful connection.

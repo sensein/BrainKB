@@ -144,3 +144,13 @@ class ResponseHelperTests(unittest.TestCase):
         self.assertEqual(kwargs["data"], {"graph": "urn:g", "format": "turtle"})
         self.assertEqual(kwargs["files"]["file"][0], "data.ttl")
 
+    def test_ingest_upload_goes_to_the_storage_api(self):
+        class NoClient:                                   # the job's Oxigraph connection must not be used
+            async def post(self, *a, **k):
+                raise AssertionError("Oxigraph was called")
+        r = self.run_(gdb.upload_to_graph(NoClient(), "urn:g", b"<urn:a> <urn:p> <urn:b> .", "application/n-triples"))
+        self.assertEqual(r.status_code, 200)
+        path, kwargs = self.calls[-1]
+        self.assertEqual((path, kwargs["data"]), ("/graph", {"graph": "urn:g", "format": "ntriples"}))
+        self.assertEqual(gdb.graph_store_endpoint(), "http://storage/graph")
+
