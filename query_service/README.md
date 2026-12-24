@@ -64,6 +64,7 @@ Two independent layers apply to every mutating call:
 | `recover` | Recover stuck/errored ingest jobs |
 | `read_private` | Read non-public content you're a member of |
 | `sparql_admin` | Run arbitrary SPARQL (`/query/sparql/`) |
+| `sparql_federated` | Use `SERVICE` in a query: join BrainKB data with an approved outside SPARQL endpoint |
 | `grant` | Grant/revoke capabilities to other users |
 
 ### Which roles get which capabilities
@@ -72,12 +73,13 @@ Two independent layers apply to every mutating call:
 |---|---|
 | **SuperAdmin / Admin** | **all** of the above |
 | **Write roles** — Curator, Lab Member, Submitter, Annotator, Mapper, Knowledge Contributor | `create_private_space`, `ingest`, `recover`, `read_private` |
+| **Analyst** | `read_private`, `sparql_federated` |
 | **Any other active role** (Reviewer, Validator, Moderator, …) | `read_private` |
 | **No role** | public reads only — no create/ingest/private read |
 
 **Delegation (Admin/SuperAdmin only):** the *grantable* capabilities —
 `create_private_space`, `create_team_space`, `manage_team_space`, `ingest`,
-`recover`, `read_private` — can be granted to either:
+`recover`, `read_private`, `sparql_federated` — can be granted to either:
 
 - **an individual** — `POST /admin/capabilities/grant` `{member, capability}`
   (revoke: `/admin/capabilities/revoke`); or
