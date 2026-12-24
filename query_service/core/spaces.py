@@ -33,13 +33,11 @@ import uuid
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
-import httpx
 from rdflib import Graph, Literal, Namespace, URIRef, RDF
 from rdflib.namespace import DCTERMS
 
 from core.database import get_db_connection
-from core.shared import get_oxigraph_auth
-from core.graph_database_connection_manager import _get_endpoint
+from core.graph_database_connection_manager import sparql_update_response
 from core.provenance import agent_ref, BRAINKB, PROV
 
 logger = logging.getLogger(__name__)
@@ -870,10 +868,7 @@ async def mirror_space_to_rdf(space: Dict[str, Any]) -> bool:
             f"WHERE {{ GRAPH <{SPACES_METADATA_GRAPH}> {{ <{s}> ?p ?o }} }} ; "
             f"INSERT DATA {{ GRAPH <{SPACES_METADATA_GRAPH}> {{ {triples} }} }}"
         )
-        endpoint = _get_endpoint("post")  # .../update
-        auth = get_oxigraph_auth()
-        async with httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=15.0)) as client:
-            resp = await client.post(endpoint, data={"update": update}, auth=auth)
+        resp = await sparql_update_response(update, timeout=60.0)
         if resp.status_code in (200, 204):
             return True
         logger.warning("[spaces] RDF mirror failed (HTTP %s): %s", resp.status_code, (resp.text or "")[:400])
@@ -972,9 +967,7 @@ def _safe_iri(iri: str) -> str:
 
 
 async def _sparql_update(update: str) -> None:
-    endpoint = _get_endpoint("post")  # .../update
-    async with httpx.AsyncClient(timeout=httpx.Timeout(300.0, connect=15.0)) as client:
-        resp = await client.post(endpoint, data={"update": update}, auth=get_oxigraph_auth())
+    resp = await sparql_update_response(update, timeout=300.0)
     if resp.status_code not in (200, 204):
         raise SpaceDeletionError(f"SPARQL update failed (HTTP {resp.status_code}): {(resp.text or '')[:300]}")
 

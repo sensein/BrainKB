@@ -24,7 +24,10 @@ import sys
 from core.configuration import load_environment
 import concurrent.futures
 from typing import List, Dict, Any, Optional, Tuple
-from core.shared import contains_ip
+from core.shared import contains_ip, get_oxigraph_auth, get_oxigraph_endpoint
+import httpx
+from urllib.parse import quote
+from core import storage_api
 import asyncio
 from functools import lru_cache
 
@@ -94,6 +97,9 @@ def _get_endpoint(request_type: str) -> str:
             endpoint = f"{hostname}/sparql"
         else:
             raise ValueError("Invalid Blazegraph hostname configuration.")
+    elif graphdatabase_type == storage_api.TYPE:
+        # The Storage API is not a raw SPARQL endpoint: callers go through core/storage_api.py.
+        raise ValueError("GRAPHDATABASE_TYPE=STORAGE_API has no raw SPARQL endpoint; use core.storage_api")
     else:
         raise ValueError("Unsupported database type.")
     
@@ -141,6 +147,41 @@ def _connectionmanager(request_type="get"):
         raise ConnectionError(f"Failed to connect to the graph database: {str(e)}")
 
 
+# ---------------------------------------------------------------------------
+# HTTP calls for code that reads the response itself (spaces, provenance, search).
+# They return the httpx.Response of whichever database is configured, so callers
+# do not need to know its type, address or login.
+# ---------------------------------------------------------------------------
+
+async def sparql_query_response(query: str, accept: str = "application/sparql-results+json",
+                                timeout: float = 60.0) -> httpx.Response:
+    """Run a SPARQL query; `accept` picks the result format (JSON for SELECT/ASK, Turtle for CONSTRUCT)."""
+    if storage_api.enabled(_get_cached_env()):
+        return await storage_api.query_response(query, accept, timeout)
+    async with httpx.AsyncClient(timeout=httpx.Timeout(timeout, connect=15.0)) as client:
+        return await client.post(_get_endpoint("get"), data={"query": query}, headers={"Accept": accept},
+                                 auth=get_oxigraph_auth())
+
+
+async def sparql_update_response(update: str, timeout: float = 60.0) -> httpx.Response:
+    """Run a SPARQL Update."""
+    if storage_api.enabled(_get_cached_env()):
+        return await storage_api.update_response(update, timeout)
+    async with httpx.AsyncClient(timeout=httpx.Timeout(timeout, connect=15.0)) as client:
+        return await client.post(_get_endpoint("post"), data={"update": update}, auth=get_oxigraph_auth())
+
+
+async def graph_store_post_response(graph_iri: str, payload: bytes, content_type: str = "text/turtle",
+                                    timeout: float = 60.0) -> httpx.Response:
+    """Add triples to a named graph (Graph Store Protocol POST: merges into the graph)."""
+    if storage_api.enabled(_get_cached_env()):
+        return await storage_api.graph_post_response(graph_iri, payload, content_type, timeout)
+    url = f"{get_oxigraph_endpoint()}?graph={quote(graph_iri, safe='')}"
+    async with httpx.AsyncClient(timeout=httpx.Timeout(timeout, connect=15.0)) as client:
+        return await client.post(url, content=payload, headers={"Content-Type": content_type},
+                                 auth=get_oxigraph_auth())
+
+
 def test_connection():
     """
         Check if the SPARQL response indicates a successful connection.
@@ -151,6 +192,8 @@ def test_connection():
         Returns:
             bool: True if the response indicates a successful connection, False otherwise.
         """
+    if storage_api.enabled(_get_cached_env()):
+        return storage_api.healthy()
     connectionmanager = _connectionmanager()
     connectionmanager.setQuery("SELECT ?s ?p ?o WHERE {?s ?p ?o} LIMIT 1")
     connectionmanager.setReturnFormat(JSON)
@@ -163,7 +206,22 @@ def test_connection():
         return False
 
 
+def _insert_data_storage_api(turtle_data):
+    """INSERT DATA through the Storage API: one transaction, logged and replayable."""
+    try:
+        storage_api.update("INSERT DATA {\n%s\n}" % turtle_data)
+        return {
+            "status": "success",
+            "message": "Data inserted to graph database successfully",
+        }
+    except storage_api.StorageApiError as e:
+        logger.error(f"Storage API insert failed: {e}")
+        return {"status": "fail", "message": {str(e)}}
+
+
 def insert_data_gdb(turtle_data):
+    if storage_api.enabled(_get_cached_env()):
+        return _insert_data_storage_api(turtle_data)
     if test_connection():
         try:
             sparql = _connectionmanager("post")
@@ -207,6 +265,12 @@ def fetch_data_gdb(sparql_query):
     Synchronous function to fetch data from graph database.
     Note: This is a blocking operation. Use fetch_data_gdb_async for async contexts.
     """
+    if storage_api.enabled(_get_cached_env()):
+        try:
+            return {"status": "success", "message": storage_api.query(sparql_query)}
+        except storage_api.StorageApiError as e:
+            logger.error(f"SPARQL query failed: {e}")
+            return {"status": "fail", "message": str(e)}
     sparql = _connectionmanager("get")
     # Set SPARQL query parameters
     sparql.setMethod(GET)
