@@ -30,11 +30,9 @@ import logging
 from typing import Any, Dict, List, Optional
 from urllib.parse import quote
 
-import httpx
 
 from core.database import get_db_connection
-from core.shared import get_oxigraph_auth
-from core.graph_database_connection_manager import _get_endpoint
+from core.graph_database_connection_manager import sparql_query_response
 from core.provenance import query_provenance_jsonld
 from core.spaces import get_space_for_graph
 
@@ -44,15 +42,7 @@ logger = logging.getLogger(__name__)
 async def _sparql_select(query: str) -> List[Dict[str, Any]]:
     """Run a SPARQL SELECT and return its bindings (empty list on error)."""
     try:
-        endpoint = _get_endpoint("get")
-        auth = get_oxigraph_auth()
-        async with httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=15.0)) as client:
-            resp = await client.post(
-                endpoint,
-                data={"query": query},
-                headers={"Accept": "application/sparql-results+json"},
-                auth=auth,
-            )
+        resp = await sparql_query_response(query, accept="application/sparql-results+json", timeout=120.0)
         if resp.status_code != 200:
             logger.warning("[search] SELECT failed (HTTP %s): %s", resp.status_code, (resp.text or "")[:400])
             return []

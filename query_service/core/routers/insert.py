@@ -19,7 +19,9 @@
 
 from fastapi import APIRouter, Request, HTTPException, status, UploadFile, File, Form, BackgroundTasks, Query, Body
 from fastapi.responses import JSONResponse, Response
-from core.graph_database_connection_manager import insert_data_gdb, insert_data_gdb_async
+from core.graph_database_connection_manager import (
+    insert_data_gdb, insert_data_gdb_async, graph_store_endpoint, upload_to_graph,
+)
 import logging
 from core.pydantic_schema import InputKGTripleSchema, NamedGraphSchema
 from typing import Annotated, List, Dict, Any, Optional, Tuple
@@ -32,7 +34,6 @@ from core.shared import (
     human_size, human_rate, get_ext, get_content_type_for_ext,
     convert_jsonld_to_ntriples_flat, detect_raw_format,
     compute_summary, contains_ip, attach_provenance,
-    get_oxigraph_endpoint, get_oxigraph_auth
 )
 from core.graph_database_connection_manager import fetch_data_gdb_async, check_named_graph_exists
 from core.database import (
@@ -353,11 +354,6 @@ async def upload_single_file_path(
             total_files=total_files,
         )
     
-    # Get Oxigraph endpoint and auth from configuration
-    endpoint = get_oxigraph_endpoint()
-    url = f"{endpoint}?graph={graph}"
-    auth = get_oxigraph_auth()
-    
     # OPTIMIZATION: For large files, use chunked reading to avoid memory spikes
     LARGE_FILE_THRESHOLD = 50 * 1024 * 1024  # 50 MB - only for memory optimization during upload
     processed_size = os.path.getsize(processed_filepath) if os.path.exists(processed_filepath) else original_size
@@ -380,12 +376,7 @@ async def upload_single_file_path(
                     chunks.append(chunk)
             payload = b"".join(chunks)
             
-            resp = await client.post(
-                url,
-                content=payload,
-                headers={"Content-Type": content_type},
-                auth=auth,
-            )
+            resp = await upload_to_graph(client, graph, payload, content_type)
         except Exception as e:
             return {
                 "file": filename,
@@ -423,12 +414,7 @@ async def upload_single_file_path(
             with open(processed_filepath, "rb") as f:
                 payload = f.read()
         
-        resp = await client.post(
-            url,
-            content=payload,
-            headers={"Content-Type": content_type},
-            auth=auth,
-        )
+        resp = await upload_to_graph(client, graph, payload, content_type)
     
     end = time.time()
     elapsed = max(end - start, 1e-6)
@@ -1212,8 +1198,8 @@ async def insert_knowledge_graph_triples(
 
     job_id = uuid.uuid4().hex
 
-    # Get Oxigraph endpoint from configuration
-    endpoint = get_oxigraph_endpoint()
+    # Where the files go (recorded on the job)
+    endpoint = graph_store_endpoint()
 
     raw_bytes = data.encode("utf-8")
     if len(raw_bytes) > MAX_RAW_SIZE_BYTES:
@@ -1353,8 +1339,8 @@ async def insert_file_knowledge_graph_triples(
 
     job_id = uuid.uuid4().hex  # generate for job tracking
     
-    # Get Oxigraph endpoint from configuration
-    endpoint = get_oxigraph_endpoint()
+    # Where the files go (recorded on the job)
+    endpoint = graph_store_endpoint()
     
     job_dir = os.path.join(JOB_BASE_DIR, user_id, f"job_{job_id}")
     os.makedirs(job_dir, exist_ok=True)
