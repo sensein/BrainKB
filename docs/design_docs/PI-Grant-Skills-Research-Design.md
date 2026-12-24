@@ -13,7 +13,7 @@ The figures (from @tekrajchhetri and @Sulstice) below illustrate components of t
 ![](img/poc-stats-brainkb.png)
 ![](img/bbqs-projects.png)
 
-By bringing together concepts discussed across channels, PoC artifacts, and related efforts, this document aims to align on scope, define tasks, and connect parallel work streams. 
+By bringing together concepts discussed across channels, PoC artifacts, and related efforts, this document aims to align define scope, tasks and connect parallel work streams. 
 
 ## Use Cases
 
@@ -40,73 +40,118 @@ The goals of this work are to:
 3. **Integrate and align with existing cross-project efforts**, including BICAN, BBQS, and Connects. The intent is not to duplicate existing work, but to reuse, connect, and extend shared data, infrastructure, and capabilities across these projects where appropriate.
 
 **Estimated deadline for completion: June, 30 2026.**
+
 ## Requirements
 
 
 The following requirements guide the design and implementation of the system.
 
-### Knowledge Graph Requirements
 
-1. **RDF-based Knowledge Graph**  
-   The knowledge graph **must be represented in RDF**, enabling interoperability, standard semantic modeling, and compatibility with existing semantic web tools and query languages (e.g., SPARQL).
-
-2. **Defined Ontology and Schema**  
-   A clear and extensible **ontology and schema must be defined** to model core entities and relationships, including projects, funding, principal investigators (PIs), publications, findings, skills, and research areas. The ontology should support reuse and alignment with existing vocabularies where applicable.
-
-3. **First-Class Provenance**  
-   **Provenance must be treated as a first-class concern** across the knowledge graph. The system should capture and represent provenance information for entities and relationships using the **W3C PROV-O (PROV ontology)** to ensure traceability of data sources, extraction processes, and temporal evolution, if any.
+1. The Knowledge Graphs (KGs) must be backed by a clearly defined, and machine-readable ontology or schema that formally specifies core entities, relationships, and constraints, ensuring interoperability, validation, and long-term maintainability.
+2. Provenance should be treated as a first-class citizen and **W3C PROV-O (PROV ontology)** should be reused.
+3. Grant data must be downloaded, transformed into KGs and stored locally, and all API queries and operations must use this locally stored enriched KG as the primary data source.
+4. The system should provide capabilities to perform automated knowledge graph enrichment using AI agents, enabling extraction, linking, and augmentation of entities and relationships from external and unstructured sources, e.g., publications.
+4. The KGs are stored in graph database, such as Oxigraph.
+4. The API must support asynchronous execution for long-running and resource-intensive operations (e.g., KG ingestion and enrichment), enabling background processing with job tracking independent of client session state.
+5. The implementation must check for existing data (e.g., project records) before retrieving new information, ensuring deduplication and avoiding unnecessary re-fetching or duplication of data, e.g., grant and publication informations.
+6. The system must provide search features allowing one to search skills, projects PIs, and Co-PIs.
+6.  The user interface (UI) must support intuitive, CivicDB-style navigation, enabling users to start from any entity (e.g., a project) and seamlessly explore all directly linked and related information through interactive relationships.
 
 ---
 
-### User Interface Requirements
+## Admin Data Flow
 
-4. **Search and Discovery**  
-   The user interface **must support intuitive keyword-based search and discovery** across core entities (e.g., projects, PIs, grants, publications, skills, and research areas), with results grounded in the underlying knowledge graph. The search experience should prioritize simplicity and clarity, similar to the interaction patterns demonstrated in the reference screenshots (e.g., CivicDB-style exploration).
+```mermaid
+---
+config:
+  theme: mc
+---
+flowchart TB
+ subgraph UI["Admin UI"]
+        B{"Choose operation"}
+        A["Admin UI"]
+        C["Ingestion Form"]
+        C1["Enter Years (comma-separated)\n(e.g., 2022, 2023, 2025) or all data"]
+        C2["Select Data Types\n• Grants info\n• PIs/Authors\n• Orgs\n• Projects\n• Publications (optional)"]
+        C3["Select Sources / Connectors\n(e.g., internal grants DB, NIH RePORTER, Crossref)"]
+        C4["Set Options\n• Dry run\n• Overwrite vs upsert\n• Pagination/batch size"]
+        D["Submit"]
+        E["Enrichment Form"]
+        E1["Select scope\n• By Year(s)\n• By Project\n• By PI/Author\n• By Grant ID\n• By Changed-since date"]
+        E2["Select enrichment modules\n• Publication linking\n• Skill extraction\n• Research area tagging\n• Finding extraction\n• Entity resolution/dedup"]
+        E3["Configure models/rules\n• Model version\n• Thresholds\n• Provenance level"]
+        S["Scheduling UI"]
+        S1["Choose cadence\n• Daily / Weekly / Monthly / Quarterly"]
+        S2["Choose years rule\n• Current year\n• Last N years\n• Explicit list"]
+        S4["Set notifications\n• Email/Slack on success/failure"]
+        S5["Save schedule"]
+        X{"Import or Export?"}
+        X1["Export Form\n• Select dataset/scope\n• Choose RDF format\n(TTL / RDFXML / N-Triples)\n• Include provenance?"]
+        X2["Import Form\n• Upload RDF file(s)\n• Validate (LinkML)\n• Merge strategy\n(upsert / replace)\n• Preserve provenance?"]
+        UI1["Job created + Job ID\n(safe to close browser)"]
+        I["Return Job ID to UI"]
+        M1["Live status\nqueued/running/succeeded/failed"]
+        M["Admin Monitoring Dashboard"]
+        M2["Progress + logs + errors"]
+        M3["Retry / cancel (admin-only)"]
+  end
+ subgraph BE["Backend Services + Storage"]
+        F["Backend API Gateway"]
+        G["Job Orchestrator / Queue"]
+        H["Persist Job Record\n(status, progress, logs)"]
+        J["Scheduler Service"]
+        W1["Ingestion Workers"]
+        W2["Enrichment Workers"]
+        P1["Fetch raw data by year(s)\n(connectors)"]
+        P2["Process raw information and construct KG"]
+        KG[("RDF Triplestore / KG Store")]
+        Q1["Read target entities\n(from KG)"]
+        Q2["Extract/Link\n(project information, publications, skills, areas, findings)"]
+        Q3["Entity resolution + dedup\n(PIs/authors/orgs)"]
+        Q4["Update KGs with enriched knowledge"]
+        IDX["Search/Graph Indices\n(full-text + graph caches)"]
+        N["Notification Service"]
+        N1["Notify admin on completion/failure"]
+  end
+    A --> B
+    B -- Pull grants data --> C
+    C --> C1 & C2 & C3 & C4
+    C1 --> D
+    C2 --> D
+    C3 --> D
+    C4 --> D
+    B -- Run enrichment --> E
+    E --> E1 & E2 & E3
+    E1 --> D
+    E2 --> D
+    E3 --> D
+    B -- Schedule periodic pulls --> S
+    S --> S1 & S2 & S4 & S5
+    B -- Import / Export data --> X
+    X -- Export --> X1
+    X -- Import --> X2
+    X1 --> D
+    X2 --> D
+    I --> UI1
+    M --> M1 & M2 & M3
+    D --> F
+    F --> G
+    G --> H & W1 & W2
+    H --> I & M & N
+    S5 --> J
+    J --> G
+    W1 --> P1
+    P1 --> P2
+    W2 --> Q1
+    Q1 --> Q2
+    Q2 --> Q3
+    Q3 --> Q4
+    Q4 --> KG
+    KG --> IDX
+    N --> N1
+    P2 --> KG
+```
 
-5. **Easy and Intuitive Navigation**  
-   The UI **must enable easy and intuitive navigation across related entities**, allowing users to move seamlessly between projects, funding, PIs, skills, publications, and findings through clearly visible relationships, as demonstrated in the existing proof-of-concept views.
-
-6. **User Feedback and Correction**  
-   The UI **should allow users to provide feedback or suggest corrections** on entities and relationships (e.g., incorrect associations, missing information), supporting iterative improvement of the knowledge graph over time.
-
-7. **Administrative Data Ingestion and Management**  
-   The system **must provide an administrative interface** that allows authorized users to configure and trigger data ingestion from external sources. This interface should support updating, refreshing, and managing source data so that the knowledge graph can be **automatically constructed and updated** based on incoming data.
-
-> **Important:** In BrainKB we are working towards the direction of model-driven UI, we should follow that approach so that UI is generalizable and can be re-used across projects.
-### Backend and Platform Requirements
-
-8. **Service-Oriented Backend (Microservices)**  
-   The backend **should be composed of services** that support the core operations required by the UI and knowledge graph lifecycle, including ingestion, extraction/enrichment, indexing/search, graph query, and export/import. Services should expose stable APIs to enable UI evolution without tightly coupling to implementation details.
-
-9. **Background Jobs for Long-Running Operations**  
-   The system **must support background/asynchronous execution** for time-consuming operations such as bulk ingestion, document processing, entity extraction, graph enrichment, and large exports. Job status, progress, and errors should be trackable (at minimum for admin users).
-
-10. **Import and Export of Knowledge Graphs**  
-   The system **must support importing and exporting knowledge graphs** to enable reproducibility, portability, backups, and integration with other systems. Export should support RDF-native formats (e.g., Turtle / RDF/XML / N-Triples) and preserve provenance information.
-
-11. **Scalability and Reliability for Large Data**  
-   The backend **should be designed to handle large and growing datasets**, including large numbers of projects, publications, and extracted findings. Key operations (ingestion, search, and graph navigation queries) should remain reliable under increasing load through batching, pagination, caching, and appropriate storage/indexing strategies.
-
-## Tasks
-
-The work will be organized into the following major task areas:
-
-### 1. User Interface Design and Development
-- Design and iterate on UI flows for search, discovery, and easy navigation across the knowledge graph, informed by existing PoC screenshots and user feedback.
-- Implement user-facing views for exploring projects, funding, PIs, skills, publications, and findings.
-- Support mechanisms for users to provide feedback or suggest corrections to entities and relationships.
-- Design and implement administrative UI components for managing data ingestion and monitoring background jobs.
-
-### 2. Ontology/Schema Modeling
-- Define and document the RDF-based ontology and schema for core entities and relationships (e.g., projects, grants, PIs, publications, findings, skills, research areas).
-- Develop and maintain **LinkML schemas** to formally specify the data model, constraints, and relationships, and to support validation, documentation, and code generation.
-- Align and reuse existing vocabularies and ontologies where applicable, mapping LinkML models to RDF representations.
-- Model provenance as a first-class concern using **PROV-O**, covering data sources, extraction processes, and updates.
-- Iterate on the schema and LinkML models based on data availability, UI needs, and cross-project integration requirements.
-
-### 3. Backend Services and Knowledge Graph Construction
-- Design and implement backend microservices to support ingestion, enrichment, search, and graph query operations.
-- Implement automated pipelines for extracting publications, findings, skills, and research areas from external sources.
-- Support long-running and large-scale operations using background jobs, including ingestion, and enrichment.
-- Enable import and export of knowledge graphs in RDF-native formats, preserving provenance and metadata.
-- Integrate backend services with the UI and administrative interfaces.
+### References
+[1] Xu, J., Yu, C., Xu, J. et al. PubMed knowledge graph 2.0: Connecting papers, patents, and clinical trials in biomedical science. Sci Data 12, 1018 (2025). https://doi.org/10.1038/s41597-025-05343-8
+[2] Xu, J., Kim, S., Song, M. et al. Building a PubMed knowledge graph. Sci Data 7, 205 (2020). https://doi.org/10.1038/s41597-020-0543-2

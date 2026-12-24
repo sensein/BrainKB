@@ -14,6 +14,7 @@ services:
     networks:
       - brainkb-network
     restart: unless-stopped
+    command: postgres -c max_connections=200 -c shared_buffers=256MB
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${JWT_POSTGRES_DATABASE_USER:-postgres}"]
       interval: 10s
@@ -32,9 +33,13 @@ services:
       - "${API_TOKEN_PORT:-8000}:8000"
       - "${QUERY_SERVICE_PORT:-8010}:8010"
       - "${ML_SERVICE_PORT:-8007}:8007"
-      
+      - "${USERMANAGEMENT_SERVICE_PORT:-8004}:8004"
+
     volumes:
       - ./logs:/var/log/supervisor
+      # Persist the auto-generated SSO RS256 signing key across redeploys so the
+      # JWKS `kid` stays stable (see Dockerfile.unified start.sh + AUTH_UNIFICATION.md).
+      - ./secrets:/app/secrets
     networks:
       - brainkb-network
     depends_on:
@@ -66,6 +71,8 @@ services:
     volumes:
       # Use named volume for local development, or custom path via OXIGRAPH_DATA_PATH
       # For production with shared storage, set OXIGRAPH_DATA_PATH=/fsx/brainkb-kg-repo in .env
+      # IMPORTANT: If using bind mount (OXIGRAPH_DATA_PATH set), ensure the path exists and has correct permissions
+      # The start_services.sh script will validate and create the path if needed
       - ${OXIGRAPH_DATA_PATH:-oxigraph_data}:/data
       - ${OXIGRAPH_TMP_PATH:-oxigraph_tmp}:/tmp
  
@@ -159,4 +166,9 @@ volumes:
 networks:
   brainkb-network:
     external: true
+    # Pin the network name so it stays the same regardless of the compose
+    # project (folder) name. The brainkb-ui stack joins the same network by
+    # this fixed name. Create it once before bringing up either stack:
+    #     docker network create brainkb-network
+    name: brainkb-network
 

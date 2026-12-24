@@ -21,44 +21,30 @@ import logging
 import asyncpg
 from contextlib import asynccontextmanager
 from typing import AsyncGenerator, Optional, Dict, Any, List
-from fastapi import HTTPException
-import sys
+from fastapi import HTTPException, status
+import time
 from core.configuration import load_environment
 
 logger = logging.getLogger(__name__)
 
-# Load environment and validate database settings
-def get_db_settings():
-    """Get database settings with validation and defaults."""
-    env = load_environment()
-    
-    # Validate host - cannot be None or empty
-    host = env.get("JWT_POSTGRES_DATABASE_HOST_URL")
-    if not host or host.strip() == "":
-        logger.warning("JWT_POSTGRES_DATABASE_HOST_URL is not set, defaulting to 'postgres'")
-        host = "postgres"  # Default Docker service name
-    
-    # Validate port - convert to int, default to 5432
-    port = env.get("JWT_POSTGRES_DATABASE_PORT")
-    try:
-        port = int(port) if port else 5432
-    except (ValueError, TypeError):
-        logger.warning(f"Invalid JWT_POSTGRES_DATABASE_PORT '{port}', defaulting to 5432")
-        port = 5432
-    
-    return {
-        "user": env.get("JWT_POSTGRES_DATABASE_USER") or "postgres",
-        "password": env.get("JWT_POSTGRES_DATABASE_PASSWORD") or "",
-        "database": env.get("JWT_POSTGRES_DATABASE_NAME") or "brainkb",
-        "host": host,
-        "port": port,
-    }
-
-DB_SETTINGS = get_db_settings()
+DB_SETTINGS = {
+    "user": load_environment()["JWT_POSTGRES_DATABASE_USER"],
+    "password": load_environment()["JWT_POSTGRES_DATABASE_PASSWORD"],
+    "database": load_environment()["JWT_POSTGRES_DATABASE_NAME"],
+    "host": load_environment()["JWT_POSTGRES_DATABASE_HOST_URL"],
+    "port": load_environment()["JWT_POSTGRES_DATABASE_PORT"],
+}
 
 table_name_user = load_environment()["JWT_POSTGRES_TABLE_USER"]
 table_name_scope = load_environment()["JWT_POSTGRES_TABLE_SCOPE"]
 table_relation = load_environment()["JWT_POSTGRES_TABLE_USER_SCOPE_REL"]
+
+# Identity unification (Phase 1): a password-registered user is a first-class
+# identity, not a role-less credential orphan. On registration we ensure a
+# canonical Web_user_profile, link the credential to it (Web_jwtuser.profile_id),
+# and assign this default role so rbac (which reads roles via the profile) has
+# something to work with. Kept in sync with usermanagement's OAuth default.
+DEFAULT_REGISTRATION_ROLE = "Curator"
 
 # Global connection pool
 pool = None
@@ -69,40 +55,46 @@ async def init_db_pool():
     global pool
     
     # CRITICAL: Print to track pool instances
-    sys.stdout.write("=" * 80)
-    sys.stdout.write(f"[DB POOL INIT] Process ID: {os.getpid()}")
-    sys.stdout.write(f"[DB POOL INIT] Pool instance before: {id(pool) if pool is not None else 'None'}")
+    print("=" * 80)
+    print(f"[DB POOL INIT] Process ID: {os.getpid()}")
+    print(f"[DB POOL INIT] Pool instance before: {id(pool) if pool is not None else 'None'}")
     
     if pool is not None:
-        sys.stdout.write(f"[DB POOL INIT] WARNING: Pool already exists! Instance ID: {id(pool)}")
-        sys.stdout.write("=" * 80)
+        print(f"[DB POOL INIT] WARNING: Pool already exists! Instance ID: {id(pool)}")
+        print("=" * 80)
         return pool
     
-    sys.stdout.write(f"[DB POOL INIT] Creating NEW pool instance...")
+    print(f"[DB POOL INIT] Creating NEW pool instance...")
     
     try:
         env_state = load_environment().get("ENV_STATE", "production").lower()
         
         # CRITICAL FIX: Account for multiple workers
         # Gunicorn workers: each creates its own pool
-        num_workers = int(os.getenv("WEB_CONCURRENCY", "1" if env_state == "dev" else "6"))
+        num_workers = int(os.getenv("WEB_CONCURRENCY", "1" if env_state == "development" else "4"))
         
         # Calculate per-worker sizes to avoid exceeding PostgreSQL limits
-        # Increased pool size to handle concurrent ingestion + JWT validation
-        # Target: ~90 total connections across all workers (leaves room for other services)
-        if env_state == "dev":
+        # Increased pool size to handle high concurrent JWT token requests
+        # After optimization: each token request uses 1 connection (was 2)
+        # Target: support 100+ concurrent requests safely
+        if env_state == "development":
             min_size = 0  # Lazy init - no connections at startup
-            max_size = 10  # Increased from 5 to handle concurrent operations
+            max_size = 10
         else:
             min_size = 2  # Keep a few connections ready for fast JWT validation
-            # With 6 workers: 15 per worker = 90 total (safe, PostgreSQL default max is 100)
-            max_size = max(10, min(15, 90 // num_workers))
+            # Calculate pool size to support high concurrency
+            # Target: 100+ concurrent requests across all workers
+            # Formula: ensure at least 20-30 connections per worker, but cap at reasonable limit
+            # Allow environment override via DB_POOL_MAX_SIZE
+            if os.getenv("DB_POOL_MAX_SIZE"):
+                max_size = int(os.getenv("DB_POOL_MAX_SIZE"))
+            else:
+                # Default: 25 per worker (supports 100 concurrent with 4 workers, 150 with 6)
+                # PostgreSQL default max_connections is usually 100, but can be increased
+                max_size = 25
         
-        sys.stdout.write(f"[DB POOL INIT] Workers: {num_workers}, min={min_size}, max={max_size} per worker")
-        sys.stdout.write(f"[DB POOL INIT] Total potential: {max_size * num_workers} connections")
-        
-        # Log connection details (without password)
-        sys.stdout.write(f"[DB POOL INIT] Connecting to: {DB_SETTINGS['host']}:{DB_SETTINGS['port']}/{DB_SETTINGS['database']} as {DB_SETTINGS['user']}")
+        print(f"[DB POOL INIT] Workers: {num_workers}, min={min_size}, max={max_size} per worker")
+        print(f"[DB POOL INIT] Total potential: {max_size * num_workers} connections")
 
         pool = await asyncpg.create_pool(
             min_size=min_size,
@@ -111,13 +103,13 @@ async def init_db_pool():
             command_timeout=60,
             **DB_SETTINGS
         )
-        sys.stdout.write(f"[DB POOL INIT] Pool created! Instance ID: {id(pool)}")
-        sys.stdout.write("=" * 80)
+        print(f"[DB POOL INIT] Pool created! Instance ID: {id(pool)}")
+        print("=" * 80)
         logger.info(f"Database connection pool initialized (workers={num_workers}, min={min_size}, max={max_size} per worker)")
         return pool
     except Exception as e:
-        sys.stdout.write(f"[DB POOL INIT] ERROR: {str(e)}")
-        sys.stdout.write("=" * 80)
+        print(f"[DB POOL INIT] ERROR: {str(e)}")
+        print("=" * 80)
         logger.error(f"Failed to initialize database connection pool: {str(e)}")
         raise
 
@@ -126,7 +118,7 @@ async def get_db_pool():
     import os
     global pool
     
-    sys.stdout.write(f"[GET DB POOL] Process ID: {os.getpid()}, Pool: {id(pool) if pool is not None else 'None'}")
+    print(f"[GET DB POOL] Process ID: {os.getpid()}, Pool: {id(pool) if pool is not None else 'None'}")
     
     if pool is None:
         pool = await init_db_pool()
@@ -150,15 +142,23 @@ async def get_db_connection():
     import asyncio
     pool = await get_db_pool()
     
+    # Get pool status before acquiring
+    pool_size = pool.get_size()
+    idle_size = pool.get_idle_size()
+    in_use = pool_size - idle_size
+    
+    print(f"[CONN ACQUIRE] Process {os.getpid()}: Acquiring connection... (pool: size={pool_size}, idle={idle_size}, in_use={in_use})")
+    
     # Add timeout to prevent indefinite waiting
-    # Reduced timeout for faster failure when pool is exhausted
+    # Increased timeout to 30s to handle temporary pool exhaustion during bursts
     try:
-        conn = await asyncio.wait_for(pool.acquire(), timeout=5.0)
+        conn = await asyncio.wait_for(pool.acquire(), timeout=30.0)
+        print(f"[CONN ACQUIRE] Connection acquired! (pool now: size={pool.get_size()}, idle={pool.get_idle_size()}, in_use={pool.get_size() - pool.get_idle_size()})")
     except asyncio.TimeoutError:
-        logger.error("Connection acquisition timed out after 5 seconds - pool may be exhausted")
+        logger.error("Connection acquisition timed out after 30 seconds")
         raise HTTPException(
             status_code=503,
-            detail="Database connection timeout. Please try again in a moment."
+            detail="Database connection timeout. Please try again."
         )
     except asyncpg.exceptions.TooManyConnectionsError as e:
         logger.error(f"Too many database connections: {str(e)}")
@@ -172,6 +172,9 @@ async def get_db_connection():
     finally:
         # Always release connection back to pool (not closed, just returned to pool)
         await pool.release(conn)
+        pool_size_after = pool.get_size()
+        idle_size_after = pool.get_idle_size()
+        print(f"[CONN RELEASE] Connection released back to pool! (pool now: size={pool_size_after}, idle={idle_size_after}, in_use={pool_size_after - idle_size_after})")
 
 # FastAPI dependency for automatic connection management in routes
 async def get_db() -> AsyncGenerator[asyncpg.Connection, None]:
@@ -215,6 +218,45 @@ async def debug_pool_status():
 # Refactored Database Functions - Using Context Manager Pattern
 # ============================================================================
 
+async def _provision_profile_for_registration(connection, jwt_user_id: int, email: str, fullname: str) -> None:
+    """Ensure a canonical Web_user_profile + default role for a freshly
+    registered credential, and link them via Web_jwtuser.profile_id.
+
+    Mirrors usermanagement's provision_identity for the password path so both
+    onboarding routes converge on the same shape (profile + linked credential +
+    at least one role). Best-effort: any failure is logged and swallowed so
+    registration itself never fails on it. rbac reads roles via the profile, so
+    this is what makes a password user more than public/no-role."""
+    try:
+        async with connection.transaction():
+            profile_id = await connection.fetchval(
+                'SELECT id FROM "Web_user_profile" WHERE lower(email) = lower($1)', email
+            )
+            if profile_id is None:
+                profile_id = await connection.fetchval(
+                    '''INSERT INTO "Web_user_profile" (name, email, created_at, updated_at)
+                       VALUES ($1, $2, $3, $4) RETURNING id''',
+                    fullname or email.split("@")[0], email, datetime.utcnow(), datetime.utcnow(),
+                )
+            await connection.execute(
+                f'UPDATE "{table_name_user}" SET profile_id = $1, updated_at = $2 WHERE id = $3',
+                profile_id, datetime.utcnow(), jwt_user_id,
+            )
+            has_role = await connection.fetchval(
+                'SELECT 1 FROM "Web_user_role" WHERE profile_id = $1 AND is_active IS TRUE LIMIT 1',
+                profile_id,
+            )
+            if not has_role:
+                await connection.execute(
+                    '''INSERT INTO "Web_user_role" (profile_id, role, is_active, assigned_at, updated_at)
+                       VALUES ($1, $2, TRUE, $3, $4)
+                       ON CONFLICT (profile_id, role) DO NOTHING''',
+                    profile_id, DEFAULT_REGISTRATION_ROLE, datetime.utcnow(), datetime.utcnow(),
+                )
+    except Exception as e:
+        logger.warning(f"Profile/role provisioning skipped for {email}: {e}")
+
+
 async def insert_data(fullname: str, email: str, password: str, conn: Optional[asyncpg.Connection] = None):
     """
     Insert a new user with default 'read' scope.
@@ -222,64 +264,43 @@ async def insert_data(fullname: str, email: str, password: str, conn: Optional[a
     Otherwise, manages its own connection.
     """
     async def _insert_logic(connection):
-        # Use a transaction to ensure all operations succeed or fail together
+        # Credential + scope go in one transaction (all-or-nothing).
         async with connection.transaction():
-            scope_exist_id = await select_scope_id(connection)
-
-            if not scope_exist_id:
-                # First insert the default read access
-                scope_query = f"""
-                INSERT INTO \"{table_name_scope}\" (name, description, created_at, updated_at) 
-                VALUES ($1, $2, $3, $4) RETURNING id"""
-
-                new_scope_id = await connection.fetchval(
-                    scope_query,
+            scope_id = await select_scope_id(connection)
+            if not scope_id:
+                # Seed the default 'read' scope the first time anyone registers.
+                scope_id = await connection.fetchval(
+                    f"""INSERT INTO \"{table_name_scope}\" (name, description, created_at, updated_at)
+                        VALUES ($1, $2, $3, $4) RETURNING id""",
                     "read",
                     "This allows read access",
                     datetime.utcnow(),
                     datetime.utcnow(),
                 )
 
-                user_query = f"""
-                    INSERT INTO \"{table_name_user}\" (full_name, email, password, is_active, created_at, updated_at) 
-                    VALUES ($1, $2, $3, $4, $5, $6) RETURNING id
-                """
-                jwt_user_id = await connection.fetchval(
-                    user_query,
-                    fullname,
-                    email,
-                    password,
-                    False,
-                    datetime.utcnow(),
-                    datetime.utcnow(),
-                )
+            jwt_user_id = await connection.fetchval(
+                f"""INSERT INTO \"{table_name_user}\" (full_name, email, password, is_active, created_at, updated_at)
+                    VALUES ($1, $2, $3, $4, $5, $6) RETURNING id""",
+                fullname,
+                email,
+                password,
+                False,
+                datetime.utcnow(),
+                datetime.utcnow(),
+            )
 
-                # Connect with relationship
-                await connection.execute(
-                    f"""INSERT INTO \"{table_relation}\" (jwtuser_id, scope_id) VALUES ($1, $2)""",
-                    jwt_user_id,
-                    new_scope_id,
-                )
-            else:
-                user_query = f"""
-                    INSERT INTO \"{table_name_user}\" (full_name, email, password, is_active, created_at, updated_at) 
-                    VALUES ($1, $2, $3, $4, $5, $6) RETURNING id
-                """
-                jwt_user_id = await connection.fetchval(
-                    user_query,
-                    fullname,
-                    email,
-                    password,
-                    False,
-                    datetime.utcnow(),
-                    datetime.utcnow(),
-                )
+            await connection.execute(
+                f"""INSERT INTO \"{table_relation}\" (jwtuser_id, scope_id) VALUES ($1, $2)""",
+                jwt_user_id,
+                scope_id,
+            )
 
-                await connection.execute(
-                    f"""INSERT INTO \"{table_relation}\" (jwtuser_id, scope_id) VALUES ($1, $2)""",
-                    jwt_user_id,
-                    scope_exist_id,
-                )
+        # Identity unification: ensure a canonical profile + default role and
+        # link this credential to it. Best-effort in its own transaction so a
+        # hiccup here (e.g. the profile_id column not migrated yet) never blocks
+        # account creation — the email backfill in usermanagement bootstrap can
+        # still repair the link later.
+        await _provision_profile_for_registration(connection, jwt_user_id, email, fullname)
 
         return {
             "detail": "Registration completed successfully! Admin will activate your account after verification."
@@ -293,6 +314,13 @@ async def insert_data(fullname: str, email: str, password: str, conn: Optional[a
             # Manage our own connection
             async with get_db_connection() as connection:
                 return await _insert_logic(connection)
+    except asyncpg.exceptions.UniqueViolationError as e:
+        # Handle unique constraint violations (e.g., duplicate email) atomically
+        logger.warning(f"Registration attempt with duplicate email {email}: {str(e)}")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="A user with that email already exists"
+        )
     except Exception as e:
         logger.error(f"Error inserting data for user {email}: {str(e)}")
         raise HTTPException(status_code=400, detail=str(e))
@@ -344,10 +372,12 @@ async def select_scope_id(conn: Optional[asyncpg.Connection] = None) -> Optional
         raise HTTPException(status_code=400, detail=str(e))
 
 
-async def get_scopes_by_user(user_id: int):
+async def get_scopes_by_user(user_id: int, conn: Optional[asyncpg.Connection] = None):
     """
     Get all scope names assigned to a user.
     Returns a list of scope names.
+    If conn is provided, uses that connection (caller manages it).
+    Otherwise, manages its own connection.
     """
     query = f"""
     SELECT s.name
@@ -357,24 +387,41 @@ async def get_scopes_by_user(user_id: int):
     """
 
     try:
-        async with get_db_connection() as conn:
+        if conn is not None:
+            # Use provided connection
             results = await conn.fetch(query, user_id)
             assigned_scopes_to_user = [result["name"] for result in results]
             logger.debug(f"Scopes for user {user_id}: {assigned_scopes_to_user}")
             return assigned_scopes_to_user
+        else:
+            # Manage our own connection
+            async with get_db_connection() as connection:
+                results = await connection.fetch(query, user_id)
+                assigned_scopes_to_user = [result["name"] for result in results]
+                logger.debug(f"Scopes for user {user_id}: {assigned_scopes_to_user}")
+                return assigned_scopes_to_user
     except Exception as e:
         logger.error(f"Error getting scopes for user {user_id}: {str(e)}")
         raise HTTPException(status_code=400, detail=str(e))
 
 
-async def get_user(email: str, conn: Optional[asyncpg.Connection] = None):
+async def get_user(email: str, conn: Optional[asyncpg.Connection] = None,
+                   include_inactive: bool = False):
     """
     Get an active user by email.
     Returns the user row if found and active, False otherwise.
+
+    `include_inactive=True` drops the is_active filter. Needed for OAuth callers:
+    usermanagement provisions them a credential SHELL row with is_active=False
+    (they have no usable password; the row exists only to carry a stable user_id),
+    so an active-only lookup rejects every Globus/ORCID/GitHub user even though
+    their token verifies. Do NOT use it on the password path — there is_active is
+    the deactivation switch that POST /api/admin/users/deactivate flips.
     """
+    active_filter = "" if include_inactive else "AND is_active = True"
     query = f"""
-    SELECT * FROM \"{table_name_user}\" 
-    WHERE email = $1 AND is_active = True 
+    SELECT * FROM \"{table_name_user}\"
+    WHERE email = $1 {active_filter}
     LIMIT 1
     """
 
@@ -472,6 +519,40 @@ async def update_job_status(
                 status,
                 job_id,
             )
+
+
+async def update_job_processing_state(
+    job_id: str,
+    current_file: Optional[str] = None,
+    current_stage: Optional[str] = None,
+    status_message: Optional[str] = None,
+) -> None:
+    """Update current processing state for a job (for UI progress tracking)."""
+    async with get_db_connection() as conn:
+        # Build update query dynamically based on provided parameters
+        updates = []
+        params = []
+        param_index = 1
+        
+        if current_file is not None:
+            updates.append(f"current_file = ${param_index}")
+            params.append(current_file)
+            param_index += 1
+        
+        if current_stage is not None:
+            updates.append(f"current_stage = ${param_index}")
+            params.append(current_stage)
+            param_index += 1
+        
+        if status_message is not None:
+            updates.append(f"status_message = ${param_index}")
+            params.append(status_message)
+            param_index += 1
+        
+        if updates:
+            params.append(job_id)
+            query = f"UPDATE jobs SET {', '.join(updates)} WHERE job_id = ${param_index}"
+            await conn.execute(query, *params)
 
 
 async def get_job_details(job_id: str) -> Optional[Dict[str, Any]]:
@@ -682,7 +763,9 @@ async def get_job_by_id_and_user(job_id: str, user_id: str) -> Optional[Dict[str
         row = await conn.fetchrow(
             """
             SELECT job_id, user_id, status, total_files, processed_files,
-                   success_count, fail_count, endpoint, graph, start_time, end_time
+                   success_count, fail_count, endpoint, graph, start_time, end_time,
+                   current_file, current_stage, status_message,
+                   unrecoverable, unrecoverable_reason
             FROM jobs
             WHERE job_id = $1 AND user_id = $2
             """,
@@ -702,8 +785,67 @@ async def get_job_by_id_and_user(job_id: str, user_id: str) -> Optional[Dict[str
                 "graph": row["graph"],
                 "start_time": row["start_time"],
                 "end_time": row["end_time"],
+                "current_file": row.get("current_file"),
+                "current_stage": row.get("current_stage"),
+                "status_message": row.get("status_message"),
+                "unrecoverable": bool(row.get("unrecoverable")),
+                "unrecoverable_reason": row.get("unrecoverable_reason"),
             }
         return None
+
+
+async def insert_processing_log(
+    job_id: str,
+    stage: str,
+    status_message: str,
+    file_name: Optional[str] = None,
+    file_index: Optional[int] = None,
+    total_files: Optional[int] = None,
+) -> None:
+    """Insert a processing log entry to track job history."""
+    async with get_db_connection() as conn:
+        await conn.execute(
+            """
+            INSERT INTO job_processing_log
+            (job_id, file_name, stage, status_message, timestamp, file_index, total_files)
+            VALUES ($1, $2, $3, $4, $5, $6, $7)
+            """,
+            job_id,
+            file_name,
+            stage,
+            status_message,
+            time.time(),
+            file_index,
+            total_files,
+        )
+
+
+async def get_processing_log(job_id: str, limit: int = 100) -> List[Dict[str, Any]]:
+    """Get processing log history for a job, ordered by timestamp (newest first)."""
+    async with get_db_connection() as conn:
+        rows = await conn.fetch(
+            """
+            SELECT file_name, stage, status_message, timestamp, file_index, total_files
+            FROM job_processing_log
+            WHERE job_id = $1
+            ORDER BY timestamp DESC
+            LIMIT $2
+            """,
+            job_id,
+            limit,
+        )
+        logs = []
+        for r in rows:
+            logs.append({
+                "file_name": r["file_name"],
+                "stage": r["stage"],
+                "status_message": r["status_message"],
+                "timestamp": r["timestamp"],
+                "file_index": r["file_index"],
+                "total_files": r["total_files"],
+                "file_info": f"({r['file_index'] + 1}/{r['total_files']})" if r["file_index"] is not None and r["total_files"] else None,
+            })
+        return logs
 
 
 async def list_user_jobs(
@@ -754,7 +896,7 @@ async def list_user_jobs(
         jobs_sql = f"""
             SELECT job_id, status, total_files, processed_files,
                    success_count, fail_count, start_time, end_time,
-                   endpoint, graph
+                   endpoint, graph, unrecoverable, unrecoverable_reason
             FROM jobs
             WHERE {where_sql}
             ORDER BY COALESCE(start_time, 0) DESC, job_id DESC
@@ -763,19 +905,52 @@ async def list_user_jobs(
         params.extend([limit, offset])
         jobs_rows = await conn.fetch(jobs_sql, *params)
         
+        # Calculate elapsed time and recovery eligibility
+        current_time = time.time()
         jobs_list = []
         for r in jobs_rows:
+            start_time = r["start_time"]
+            end_time = r["end_time"]
+            elapsed_seconds = None
+            if start_time:
+                if end_time:
+                    elapsed_seconds = end_time - start_time
+                else:
+                    elapsed_seconds = current_time - start_time
+            
+            # Calculate progress
+            total = r["total_files"]
+            processed = r["processed_files"]
+            progress = (100.0 * processed / total) if total else 0.0
+            
+            # Determine if job can be recovered/retried
+            # - Error jobs can be retried (unless marked unrecoverable)
+            # - Running jobs older than 5 minutes can be recovered (unless marked unrecoverable)
+            # - Jobs marked as unrecoverable cannot be recovered
+            can_recover = False
+            if r.get("unrecoverable"):
+                can_recover = False  # Explicitly marked as unrecoverable
+            elif r["status"] == "error":
+                can_recover = True
+            elif r["status"] == "running" and elapsed_seconds and elapsed_seconds > 300:  # 5 minutes
+                can_recover = True
+            
             jobs_list.append({
                 "job_id": r["job_id"],
                 "status": r["status"],
                 "total_files": r["total_files"],
                 "processed_files": r["processed_files"],
+                "progress_percent": round(progress, 2),
                 "success_count": r["success_count"],
                 "fail_count": r["fail_count"],
                 "start_time": r["start_time"],
                 "end_time": r["end_time"],
+                "elapsed_seconds": round(elapsed_seconds, 2) if elapsed_seconds else None,
                 "endpoint": r["endpoint"],
                 "named_graph_iri": r["graph"],
+                "can_recover": can_recover,  # Indicates if retry/recover is available
+                "unrecoverable": bool(r.get("unrecoverable")),
+                "unrecoverable_reason": r.get("unrecoverable_reason"),
             })
         
         return {

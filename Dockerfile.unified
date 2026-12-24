@@ -1,11 +1,12 @@
 # Unified Dockerfile for BrainKB Services
-# Deploys: APItokenmanager, query_service, ml_service, and oxigraph
+# Deploys: APItokenmanager, query_service, ml_service, usermanagement_service, and oxigraph
 
 # Note: Oxigraph binary extraction skipped - oxigraph image is distroless
 # Oxigraph will be run as a separate service in docker-compose or use the fallback script
 
 # Main build stage
-FROM python:3.10-slim
+# Python 3.11+ required: synthscholar (ml_service) depends on it.
+FROM python:3.11-slim
 
 # Set metadata
 LABEL project="BrainyPedia" \
@@ -26,32 +27,241 @@ RUN apt-get update && apt-get install -y \
     apache2-utils \
     && rm -rf /var/lib/apt/lists/*
 
+# PDF export of SynthScholar reviews (ml_service core/synth_scholar/review_pdf.py):
+# pandoc renders the review's Markdown with Typst, so no TeX toolchain is needed.
+# Debian's pandoc predates Typst output (3.1.2+), so both come from pinned releases.
+ARG PANDOC_VERSION=3.12.1
+ARG TYPST_VERSION=0.15.1
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates xz-utils fonts-dejavu-core \
+    && arch="$(dpkg --print-architecture)" \
+    && curl -fsSL -o /tmp/pandoc.deb \
+       "https://github.com/jgm/pandoc/releases/download/${PANDOC_VERSION}/pandoc-${PANDOC_VERSION}-1-${arch}.deb" \
+    && dpkg -i /tmp/pandoc.deb && rm /tmp/pandoc.deb \
+    && case "$arch" in amd64) t=x86_64-unknown-linux-musl ;; arm64) t=aarch64-unknown-linux-musl ;; *) echo "unsupported arch $arch" && exit 1 ;; esac \
+    && curl -fsSL "https://github.com/typst/typst/releases/download/v${TYPST_VERSION}/typst-${t}.tar.xz" | tar -xJ -C /tmp \
+    && mv "/tmp/typst-${t}/typst" /usr/local/bin/typst && rm -rf "/tmp/typst-${t}" \
+    && rm -rf /var/lib/apt/lists/*
+
 # Create directories for all services
 WORKDIR /app
 
+# eMudhra/emSign CA incident (October 2026): the emSign root was distrusted, and pip
+# below 26.2.2 still trusts it through its own vendored certifi, alongside the system
+# store — so pip's TLS to PyPI could be intercepted. Before anything else is
+# downloaded, install the fixed pip and certifi from pinned wheels, hash-checked, so
+# even a tampered response is refused. Advisory:
+# https://discuss.python.org/t/information-for-python-users-regarding-emudhra-emsign-ca-certificate-security-incident/109576
+RUN printf '%s\n' \
+      'pip==26.2.2 --hash=sha256:fd7f4dfa8190e014013b9f08f3e973f4e4c26ffd179a204895533a7254813a70' \
+      'certifi==2026.10.19 --hash=sha256:42d35340cc5b9ba78e818ddbff0c5b1c2b779de448a340fd1b989f5fa8670e1b' \
+      > /tmp/ca-fix.txt \
+    && pip install --no-cache-dir --require-hashes -r /tmp/ca-fix.txt \
+    && rm /tmp/ca-fix.txt
+
+# DEPENDENCY LAYERING
+#
+# Each service copies ONLY requirements.txt, installs, and copies its source
+# afterwards. Previously every service did `COPY <service>/` before `pip install`,
+# so editing any .py file invalidated that service's pip layer and reinstalled
+# everything — for ml_service that means torch (via
+# synthscholar[semantic] -> sentence-transformers), which is 1-2.5 GB and the reason
+# a rebuild took ~8 minutes on that step alone.
+#
+# With this ordering the pip layers are keyed on requirements.txt alone: a code-only
+# change reuses them, and a dependency change invalidates them automatically. That
+# also means `--no-cache` is no longer needed to pick up a pin change.
+
 # Copy APItokenmanager
-COPY APItokenmanager/ /app/APItokenmanager/
+COPY APItokenmanager/requirements.txt /app/APItokenmanager/requirements.txt
 WORKDIR /app/APItokenmanager
 RUN pip install --upgrade pip && \
     pip install -r requirements.txt && \
     pip install python-decouple gunicorn
+COPY APItokenmanager/ /app/APItokenmanager/
 
 # Copy query_service
-COPY query_service/ /app/query_service/
+COPY query_service/requirements.txt /app/query_service/requirements.txt
 WORKDIR /app/query_service
 RUN pip install -r requirements.txt
+COPY query_service/ /app/query_service/
 
-# Copy ml_service
-COPY ml_service/ /app/ml_service/
+# Copy ml_service. requirements.txt first — see DEPENDENCY LAYERING above. This is
+# the layer that matters most: it installs torch.
+COPY ml_service/requirements.txt /app/ml_service/requirements.txt
 WORKDIR /app/ml_service
-RUN pip install --use-deprecated=legacy-resolver "structsense==0.0.4" || \
-    pip install --use-deprecated=legacy-resolver --no-deps "structsense==0.0.4" && \
-    pip install -r requirements.txt
+# The bug here was NOT operator precedence — `A || B && C` already groups as
+# `(A || B) && C`, which is what was intended. The parentheses below are only to
+# make that grouping obvious to the next reader.
+#
+# The bug is that the fallback is unverified. When the resolver fails, B installs
+# structsense with `--no-deps`, so crewai/litellm never arrive — and ml_service's
+# own requirements.txt lists neither, so nothing downstream fills the gap. The RUN
+# still exits 0, producing a GREEN BUILD shipping an ml_service whose every
+# gunicorn worker dies on `from structsense import kickoff`: exit 3, nothing bound
+# to 8007, supervisor giving up after 4 tries.
+#
+# The `--no-deps` fallback stays (the legacy resolver does genuinely fail on this
+# tree) but the import check now fails the BUILD rather than deferring the failure
+# to a deploy.
+# The legacy resolver is used ONLY for structsense, which genuinely needs it. It is
+# deliberately NOT used for requirements.txt — that difference is why ml_service
+# worked in the standalone ml_service/Dockerfile build and died on the unified one:
+#
+#   ml_service/Dockerfile : pip install -r requirements.txt                  (works)
+#   this file, previously  : pip install --use-deprecated=legacy-resolver -r ...
+#
+# The legacy resolver does not backtrack and does not verify consistency, so a later
+# requirement silently downgrades an earlier one. `aiohttp>=3.10` in requirements.txt
+# was therefore not enough: structsense==0.0.4 drags an old crewai/litellm that
+# tolerates aiohttp 3.8.x, that got installed last, and openai's vendored
+# httpx_aiohttp then failed on import with
+#   AttributeError: module aiohttp has no attribute SocketTimeoutError
+# taking out /api/synth-scholar entirely (and extraction, silently, behind its
+# guard). The modern resolver either produces a consistent set or fails the build.
+#
+# The explicit aiohttp upgrade is a safety net for that one regression, not the fix
+# — nothing in the tree wants aiohttp <3.10 (litellm requires >=3.14.2). Keep it
+# after the requirements install so nothing can pull it back down.
+# structsense is NOT installed. It is pinned at 0.0.4, which drags an old
+# crewai/litellm that holds aiohttp below 3.10 — and openai's vendored httpx_aiohttp
+# references aiohttp.SocketTimeoutError at import time, so the whole LLM chain fails
+# with an AttributeError. That took out synthscholar (and therefore every
+# /api/synth-scholar route, including the public reviews the UI reads) as collateral
+# damage, because both stacks import openai.
+#
+# Update: the NER/structured-resource extraction-and-storage feature this guarded
+# (core/routers/structsense.py, the MongoDB-backed save/read endpoints, and
+# /knowledge-base/ner in the UI) has since been removed entirely — that data now
+# belongs in the graph database, not Mongo. There is no router left to re-enable;
+# resurrecting extraction-via-structsense would mean rebuilding that feature against
+# the graph DB from scratch, not just reinstalling this package. Kept this section's
+# history above for the aiohttp/legacy-resolver lessons, which are still real.
+#   RUN ( pip install --use-deprecated=legacy-resolver "structsense==0.0.4" \
+#         || pip install --use-deprecated=legacy-resolver --no-deps "structsense==0.0.4" ) \
+#       && ...
+# Two pip solves, not one. Together on this empty base image, pip gives up:
+#
+#   error: resolution-too-deep
+#   × Dependency resolution exceeded maximum depth
+#
+# synthscholar drags pydantic-ai -> openai and sentence-transformers -> torch; added
+# to the exact `==` pins in requirements.txt, the graph exceeds what pip will search.
+# (The standalone ml_service/Dockerfile does it in one solve only because its tiangolo
+# base preinstalls fastapi/uvicorn/pydantic, which constrains the search. python:3.11-
+# slim starts empty, so pip explores everything — which is why this worked locally.)
+#
+# Order matters: requirements.txt first so its pins are established, then synthscholar
+# resolves against an already-populated environment.
+RUN pip install -r requirements.txt \
+    && pip install "synthscholar[fulltext,semantic]==0.0.11"
+COPY ml_service/ /app/ml_service/
+
+# Copy usermanagement_service
+COPY usermanagement_service/requirements.txt /app/usermanagement_service/requirements.txt
+WORKDIR /app/usermanagement_service
+RUN pip install -r requirements.txt
+COPY usermanagement_service/ /app/usermanagement_service/
+
+# ---------------------------------------------------------------------------
+# FINAL dependency reconciliation + verification. Must stay LAST, after every
+# service's pip step.
+#
+# All four services share ONE site-packages in this image (supervisor runs them as
+# programs in a single container), so the last `pip install` wins. usermanagement's
+# `aiohttp==3.9.1` was silently downgrading the `aiohttp>=3.10` that ml_service needs
+# for aiohttp.SocketTimeoutError — which openai's vendored httpx_aiohttp imports —
+# and that disabled every /api/synth-scholar route at runtime.
+#
+# The pins are now compatible (see the notes in usermanagement/chat requirements), so
+# this upgrade should be a no-op. It stays as a backstop, and the verification is the
+# real point: it previously ran inside the ml_service block, i.e. BEFORE usermanagement
+# downgraded aiohttp, so the build passed while the runtime was broken. Verifying here
+# checks the environment the container actually runs.
+WORKDIR /app/ml_service
+# The CA-incident fix must survive every service's install: no requirement may pull
+# certifi (or pip) back below the fixed versions.
+RUN pip install --upgrade "aiohttp>=3.10,<4" \
+    && python scripts/verify_imports.py \
+    && python -c "import certifi, pip; from pip._vendor import certifi as vc; \
+assert tuple(map(int, pip.__version__.split('.')[:3])) >= (26, 2, 2), pip.__version__; \
+assert certifi.__version__ >= '2026.10.19' and vc.__version__ >= '2026.10.19', (certifi.__version__, vc.__version__)"
 
 
 # Create supervisor configuration
 RUN mkdir -p /etc/supervisor/conf.d
-COPY supervisord.conf /etc/supervisor/conf.d/supervisord.conf
+RUN cat > /etc/supervisor/conf.d/supervisord.conf << 'EOF'
+[unix_http_server]
+file=/var/run/supervisor.sock
+chmod=0700
+
+[supervisord]
+nodaemon=true
+logfile=/var/log/supervisor/supervisord.log
+pidfile=/var/run/supervisord.pid
+
+[supervisorctl]
+serverurl=unix:///var/run/supervisor.sock
+
+[rpcinterface:supervisor]
+supervisor.rpcinterface_factory = supervisor.rpcinterface:make_main_rpcinterface
+
+[program:api_tokenmanager]
+command=gunicorn -b 0.0.0.0:8000 APIAuthManager.wsgi:application
+directory=/app/APItokenmanager
+autostart=true
+autorestart=true
+startsecs=10
+stderr_logfile=/var/log/supervisor/api_tokenmanager.err.log
+stdout_logfile=/var/log/supervisor/api_tokenmanager.out.log
+environment=PATH="/usr/local/bin:/usr/bin:/bin"
+priority=100
+
+[program:query_service]
+command=gunicorn core.main:app --bind 0.0.0.0:8010 --workers 6 --worker-class uvicorn.workers.UvicornWorker --threads 2 --timeout 300 --keep-alive 120 --max-requests 1000 --max-requests-jitter 50
+directory=/app/query_service
+autostart=true
+autorestart=true
+startsecs=30
+stderr_logfile=/var/log/supervisor/query_service.err.log
+stdout_logfile=/var/log/supervisor/query_service.out.log
+environment=PATH="/usr/local/bin:/usr/bin:/bin",WEB_CONCURRENCY="6",PROMETHEUS_MULTIPROC_DIR="/tmp/prometheus/query_service"
+startretries=10
+stopwaitsecs=10
+priority=200
+
+[program:ml_service]
+command=gunicorn core.main:app --bind 0.0.0.0:8007 --workers 6 --worker-class uvicorn.workers.UvicornWorker --threads 2 --max-requests 1000 --max-requests-jitter 50 --timeout 220 --keep-alive 220 --log-level debug
+directory=/app/ml_service
+autostart=true
+autorestart=true
+startsecs=15
+stderr_logfile=/var/log/supervisor/ml_service.err.log
+stdout_logfile=/var/log/supervisor/ml_service.out.log
+environment=PATH="/usr/local/bin:/usr/bin:/bin",WEB_CONCURRENCY="6",PROMETHEUS_MULTIPROC_DIR="/tmp/prometheus/ml_service"
+
+[program:usermanagement_service]
+command=gunicorn core.main:app --bind 0.0.0.0:8004 --workers 4 --worker-class uvicorn.workers.UvicornWorker --threads 4 --max-requests 1000 --max-requests-jitter 50 --timeout 220 --keep-alive 220 --log-level debug
+directory=/app/usermanagement_service
+autostart=true
+autorestart=true
+startsecs=15
+stderr_logfile=/var/log/supervisor/usermanagement_service.err.log
+stdout_logfile=/var/log/supervisor/usermanagement_service.out.log
+environment=PATH="/usr/local/bin:/usr/bin:/bin",PROMETHEUS_MULTIPROC_DIR="/tmp/prometheus/usermanagement_service"
+priority=300
+
+[program:oxigraph]
+command=/app/oxigraph/oxigraph_server --bind 0.0.0.0:7878 --storage /data
+directory=/app/oxigraph
+autostart=false
+autorestart=false
+stderr_logfile=/var/log/supervisor/oxigraph.err.log
+stdout_logfile=/var/log/supervisor/oxigraph.out.log
+environment=PATH="/usr/local/bin:/usr/bin:/bin",TMPDIR="/tmp"
+startsecs=0
+startretries=0
+EOF
 
 # Create directories for logs and data
 # Ensure supervisor socket directory exists and is writable
@@ -68,11 +278,116 @@ RUN echo '#!/bin/bash' > /app/oxigraph/oxigraph_server && \
     chmod +x /app/oxigraph/oxigraph_server
 
 # Create startup script
-COPY start.sh /app/start.sh
+RUN cat > /app/start.sh << 'EOF'
+#!/bin/bash
+set -e
+
+# Note: Oxigraph runs as a separate service in docker-compose
+
+# Ensure supervisor socket directory exists and is writable
+mkdir -p /var/run
+chmod 755 /var/run
+
+# Prometheus multiprocess metrics (core/metrics.py): one directory per gunicorn service, emptied at each
+# start so counters from an earlier run aren't added in.
+rm -rf /tmp/prometheus
+mkdir -p /tmp/prometheus/query_service /tmp/prometheus/ml_service /tmp/prometheus/usermanagement_service
+
+# Wait for PostgreSQL to be ready
+# Use JWT_POSTGRES_DATABASE_USER if available, otherwise fall back to DB_USER
+# This ensures we use the same user that PostgreSQL was initialized with
+PG_USER="${JWT_POSTGRES_DATABASE_USER:-${DB_USER:-postgres}}"
+PG_PASSWORD="${JWT_POSTGRES_DATABASE_PASSWORD:-${DB_PASSWORD}}"
+PG_HOST="${JWT_POSTGRES_DATABASE_HOST_URL:-${DB_HOST:-postgres}}"
+PG_DB="${JWT_POSTGRES_DATABASE_NAME:-${DB_NAME:-brainkb}}"
+
+echo "Waiting for PostgreSQL to be ready..."
+echo "Connecting as user: ${PG_USER} to database: ${PG_DB} on host: ${PG_HOST}"
+until PGPASSWORD="$PG_PASSWORD" psql -h "$PG_HOST" -U "$PG_USER" -d "$PG_DB" -c '\q' 2>/dev/null; do
+    echo "PostgreSQL is unavailable - sleeping"
+    sleep 2
+done
+echo "PostgreSQL is ready!"
+
+# Note: Oxigraph is optional - services will handle connection failures gracefully
+# No need to wait for it here - services will retry when needed
+
+# Run Django migrations for APItokenmanager if needed
+cd /app/APItokenmanager
+if [ -f .env ] || [ -n "$DB_NAME" ]; then
+    echo "Running Django migrations..."
+    python manage.py makemigrations || true
+    python manage.py migrate || true
+    python manage.py collectstatic --noinput || true
+    
+    # Create superuser if credentials are provided and user doesn't exist
+    if [ -n "$DJANGO_SUPERUSER_USERNAME" ] && [ -n "$DJANGO_SUPERUSER_EMAIL" ] && [ -n "$DJANGO_SUPERUSER_PASSWORD" ]; then
+        echo "Creating Django superuser..."
+        export DJANGO_SUPERUSER_USERNAME DJANGO_SUPERUSER_EMAIL DJANGO_SUPERUSER_PASSWORD
+        python manage.py shell << 'PYTHON_SCRIPT' || true
+import os
+from django.contrib.auth import get_user_model
+User = get_user_model()
+username = os.environ.get('DJANGO_SUPERUSER_USERNAME')
+email = os.environ.get('DJANGO_SUPERUSER_EMAIL')
+password = os.environ.get('DJANGO_SUPERUSER_PASSWORD')
+if username and email and password:
+    if not User.objects.filter(username=username).exists():
+        User.objects.create_superuser(username, email, password)
+        print(f'Superuser {username} created successfully')
+    else:
+        print(f'Superuser {username} already exists')
+else:
+    print('Error: Missing superuser credentials in environment')
+PYTHON_SCRIPT
+    else
+        echo "Warning: DJANGO_SUPERUSER credentials not provided. Superuser not created."
+        echo "You can create one manually with: python manage.py createsuperuser"
+    fi
+    
+    echo "Django migrations completed"
+fi
+
+# --- Auto-provision the SSO signing key (auth Phase 2, RS256 + JWKS) ---
+# usermanagement signs SSO tokens with an RS256 private key and publishes the
+# public half at /.well-known/jwks.json. An explicit key
+# (USERMANAGEMENT_JWT_PRIVATE_KEY_PEM or _FILE) always wins. Otherwise we
+# generate a persistent key here, ONCE, so the JWKS `kid` is stable across all
+# gunicorn workers and restarts (a per-worker ephemeral key would break
+# cross-worker verification). Persist it on the /app/secrets volume so it also
+# survives redeploys. Exported env is inherited by supervisord's children.
+if [ -z "${USERMANAGEMENT_JWT_PRIVATE_KEY_PEM}" ] && [ -z "${USERMANAGEMENT_JWT_PRIVATE_KEY_FILE}" ]; then
+    SSO_KEY_DIR="${USERMANAGEMENT_JWT_KEY_DIR:-/app/secrets}"
+    SSO_KEY_FILE="${SSO_KEY_DIR}/um_jwt_private.pem"
+    mkdir -p "${SSO_KEY_DIR}"
+    if [ ! -s "${SSO_KEY_FILE}" ]; then
+        echo "Generating SSO RS256 signing key at ${SSO_KEY_FILE}..."
+        if openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "${SSO_KEY_FILE}" 2>/dev/null; then
+            chmod 600 "${SSO_KEY_FILE}"
+            echo "SSO signing key generated."
+        else
+            echo "WARNING: openssl key generation failed; usermanagement will fall back to a shared ephemeral key."
+        fi
+    else
+        echo "Using existing SSO RS256 signing key at ${SSO_KEY_FILE}."
+    fi
+    [ -s "${SSO_KEY_FILE}" ] && export USERMANAGEMENT_JWT_PRIVATE_KEY_FILE="${SSO_KEY_FILE}"
+fi
+
+# Ensure supervisor socket directory exists and is writable (in case /var/run is tmpfs)
+mkdir -p /var/run
+chmod 755 /var/run
+
+# Start supervisor
+echo "Starting all services..."
+# Use our config file that includes socket configuration
+exec /usr/bin/supervisord -c /etc/supervisor/conf.d/supervisord.conf
+EOF
+
 RUN chmod +x /app/start.sh
 
 # Expose ports
-EXPOSE 8000 8007 8010
+EXPOSE 8000 8004 8007 8010
 
 # Set working directory
 WORKDIR /app

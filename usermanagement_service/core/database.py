@@ -23,7 +23,12 @@ from sqlalchemy.exc import SQLAlchemyError
 from fastapi import HTTPException
 
 from core.configuration import config
-from core.models.database_models import Base, JWTUser, UserProfile, UserActivity, UserContribution, UserRole, UserCountry, UserOrganization, UserEducation, UserExpertise, AvailableRole, AvailableCountry
+from core.models.database_models import (
+    Base, JWTUser, UserProfile, UserActivity, UserContribution, UserRole,
+    UserCountry, UserOrganization, UserEducation, UserExpertise, AvailableRole, AvailableCountry,
+    OAuthIdentity, OAuthState, OAuthCliResult, Permission, RolePermission, PageAccess, PageAccessRole, PageAccessUser,
+    AdminSetting, PersonalAccessToken,
+)
 from core.models.user import ActivityType, ContributionStatus
 
 logger = logging.getLogger(__name__)
@@ -206,30 +211,43 @@ class JWTUserRepository(UserBaseRepository):
         super().__init__(JWTUser)
     
     async def get_by_email(self, session: AsyncSession, email: str) -> Optional[JWTUser]:
-        """Get JWT user by email"""
+        """Get an *active* JWT user by email. Used by the password-login path,
+        which must reject deactivated accounts. OAuth flows that just need to
+        find an existing shell row (regardless of activation) should use
+        :py:meth:`get_by_email_any_status` instead."""
+        return await self._fetch_by_email(session, email, active_only=True)
+
+    async def get_by_email_any_status(self, session: AsyncSession, email: str) -> Optional[JWTUser]:
+        """Get a JWT user by email regardless of `is_active`. Used by the OAuth
+        callback (`_ensure_jwt_user_shell`), where a shell row is created with
+        `is_active=False` because OAuth users have no usable password — the
+        shell exists only to provide a stable `user_id` claim for the JWT.
+        Filtering by `is_active=true` here would miss the shell on every
+        repeat sign-in and trigger a duplicate-email INSERT."""
+        return await self._fetch_by_email(session, email, active_only=False)
+
+    async def _fetch_by_email(self, session: AsyncSession, email: str, *, active_only: bool) -> Optional[JWTUser]:
         try:
-            result = await session.execute(
-                text('SELECT * FROM "Web_jwtuser" WHERE email = :email AND is_active = true'),
-                {"email": email}
-            )
+            sql = 'SELECT * FROM "Web_jwtuser" WHERE email = :email'
+            if active_only:
+                sql += ' AND is_active = true'
+            result = await session.execute(text(sql), {"email": email})
             row = result.fetchone()
             if row:
-                # Convert raw result to JWTUser object
-                jwt_user = JWTUser(
+                return JWTUser(
                     id=row.id,
                     full_name=row.full_name,
                     email=row.email,
                     password=row.password,
                     is_active=row.is_active,
                     created_at=row.created_at,
-                    updated_at=row.updated_at
+                    updated_at=row.updated_at,
                 )
-                return jwt_user
             return None
         except SQLAlchemyError as e:
             logger.error(f"Error getting JWT user by email: {str(e)}")
             raise HTTPException(status_code=400, detail=str(e))
-    
+
     async def create_user(self, session: AsyncSession, full_name: str, email: str, password: str) -> JWTUser:
         """Create a new JWT user"""
         try:
@@ -1288,6 +1306,371 @@ class AvailableCountryRepository(UserBaseRepository):
             raise HTTPException(status_code=400, detail=str(e))
 
 
+class OAuthIdentityRepository(UserBaseRepository):
+    """Repository for Web_oauth_identity — provider-linked identities."""
+
+    def __init__(self):
+        super().__init__(OAuthIdentity)
+
+    async def get_by_provider_user(self, session: AsyncSession, provider: str, provider_user_id: str) -> Optional[OAuthIdentity]:
+        try:
+            result = await session.execute(
+                select(OAuthIdentity).where(
+                    OAuthIdentity.provider == provider,
+                    OAuthIdentity.provider_user_id == provider_user_id,
+                )
+            )
+            return result.scalar_one_or_none()
+        except SQLAlchemyError as e:
+            logger.error(f"Error getting oauth identity: {str(e)}")
+            raise HTTPException(status_code=400, detail=str(e))
+
+    async def list_for_profile(self, session: AsyncSession, profile_id: int) -> List[OAuthIdentity]:
+        try:
+            result = await session.execute(
+                select(OAuthIdentity).where(OAuthIdentity.profile_id == profile_id)
+            )
+            return list(result.scalars().all())
+        except SQLAlchemyError as e:
+            logger.error(f"Error listing oauth identities: {str(e)}")
+            raise HTTPException(status_code=400, detail=str(e))
+
+    async def upsert(
+        self,
+        session: AsyncSession,
+        *,
+        provider: str,
+        provider_user_id: str,
+        profile_id: int,
+        email: Optional[str],
+        access_token_enc: Optional[str],
+        refresh_token_enc: Optional[str],
+        token_expires_at: Optional[datetime],
+        raw_profile: Optional[dict],
+    ) -> OAuthIdentity:
+        existing = await self.get_by_provider_user(session, provider, provider_user_id)
+        if existing:
+            existing.profile_id = profile_id
+            existing.email = email
+            existing.access_token_enc = access_token_enc
+            existing.refresh_token_enc = refresh_token_enc
+            existing.token_expires_at = token_expires_at
+            existing.raw_profile = raw_profile
+            existing.updated_at = datetime.utcnow()
+            await session.flush()
+            await session.refresh(existing)
+            return existing
+        return await self.create(
+            session,
+            provider=provider,
+            provider_user_id=provider_user_id,
+            profile_id=profile_id,
+            email=email,
+            access_token_enc=access_token_enc,
+            refresh_token_enc=refresh_token_enc,
+            token_expires_at=token_expires_at,
+            raw_profile=raw_profile,
+        )
+
+
+class OAuthStateRepository(UserBaseRepository):
+    """Repository for short-lived OAuth state+PKCE tokens."""
+
+    def __init__(self):
+        super().__init__(OAuthState)
+
+    async def get_by_state(self, session: AsyncSession, state: str) -> Optional[OAuthState]:
+        try:
+            result = await session.execute(
+                select(OAuthState).where(OAuthState.state == state)
+            )
+            return result.scalar_one_or_none()
+        except SQLAlchemyError as e:
+            logger.error(f"Error getting oauth state: {str(e)}")
+            raise HTTPException(status_code=400, detail=str(e))
+
+    async def consume(self, session: AsyncSession, state: str) -> Optional[OAuthState]:
+        """Fetch and delete a state token — state must only be usable once."""
+        row = await self.get_by_state(session, state)
+        if row is None:
+            return None
+        await session.delete(row)
+        await session.flush()
+        return row
+
+    async def purge_expired(self, session: AsyncSession) -> None:
+        try:
+            await session.execute(
+                text('DELETE FROM "Web_oauth_state" WHERE expires_at < :now'),
+                {"now": datetime.utcnow()},
+            )
+            await session.flush()
+        except SQLAlchemyError as e:
+            logger.error(f"Error purging expired oauth states: {str(e)}")
+
+
+class OAuthCliResultRepository(UserBaseRepository):
+    """CLI/skill paste-code OAuth results: code -> refresh token, single-use."""
+
+    def __init__(self):
+        super().__init__(OAuthCliResult)
+
+    async def store(self, session: AsyncSession, *, code: str, refresh_token: str,
+                    email: Optional[str], expires_at: datetime) -> OAuthCliResult:
+        row = OAuthCliResult(code=code, refresh_token=refresh_token, email=email,
+                             expires_at=expires_at, consumed=False)
+        session.add(row)
+        await session.flush()
+        return row
+
+    async def consume(self, session: AsyncSession, code: str) -> Optional[OAuthCliResult]:
+        """Return the result for a code if valid (exists, unexpired, unconsumed),
+        marking it consumed. Returns None otherwise."""
+        result = await session.execute(select(OAuthCliResult).where(OAuthCliResult.code == code))
+        row = result.scalar_one_or_none()
+        if row is None or row.consumed or row.expires_at < datetime.utcnow():
+            return None
+        row.consumed = True
+        await session.flush()
+        return row
+
+    async def purge_expired(self, session: AsyncSession) -> None:
+        try:
+            await session.execute(
+                text('DELETE FROM "Web_oauth_cli_result" WHERE expires_at < :now OR consumed = true'),
+                {"now": datetime.utcnow()},
+            )
+            await session.flush()
+        except SQLAlchemyError as e:
+            logger.error(f"Error purging oauth cli results: {str(e)}")
+
+
+class PersonalAccessTokenRepository(UserBaseRepository):
+    """Personal Access Tokens (opaque, hashed at rest). Used by the CLI/MCP to
+    authenticate without a browser after a one-time mint. Only the SHA-256 hash
+    is stored; the plaintext is returned to the user once at creation."""
+
+    def __init__(self):
+        super().__init__(PersonalAccessToken)
+
+    async def create(self, session: AsyncSession, *, token_hash: str, prefix: str,
+                     name: str, profile_id: Optional[int], jwt_user_id: Optional[int],
+                     email: str, expires_at: datetime) -> PersonalAccessToken:
+        row = PersonalAccessToken(
+            token_hash=token_hash, prefix=prefix, name=name or "", profile_id=profile_id,
+            jwt_user_id=jwt_user_id, email=email, expires_at=expires_at, revoked=False,
+        )
+        session.add(row)
+        await session.flush()
+        return row
+
+    async def get_valid_by_hash(self, session: AsyncSession, token_hash: str) -> Optional[PersonalAccessToken]:
+        """Return the PAT for a hash if it is usable (exists, not revoked, not
+        expired), else None. Touches last_used_at as a side effect."""
+        result = await session.execute(
+            select(PersonalAccessToken).where(PersonalAccessToken.token_hash == token_hash)
+        )
+        row = result.scalar_one_or_none()
+        if row is None or row.revoked or row.expires_at < datetime.utcnow():
+            return None
+        row.last_used_at = datetime.utcnow()
+        await session.flush()
+        return row
+
+    async def list_for_profile(self, session: AsyncSession, profile_id: int) -> List[PersonalAccessToken]:
+        result = await session.execute(
+            select(PersonalAccessToken)
+            .where(PersonalAccessToken.profile_id == profile_id)
+            .order_by(PersonalAccessToken.created_at.desc())
+        )
+        return list(result.scalars().all())
+
+    async def get_owned(self, session: AsyncSession, pat_id: int,
+                        profile_id: int) -> Optional[PersonalAccessToken]:
+        result = await session.execute(
+            select(PersonalAccessToken).where(
+                PersonalAccessToken.id == pat_id,
+                PersonalAccessToken.profile_id == profile_id,
+            )
+        )
+        return result.scalar_one_or_none()
+
+    async def revoke(self, session: AsyncSession, pat_id: int, profile_id: int) -> bool:
+        """Revoke a PAT the caller owns. Returns True if a row was revoked."""
+        row = await self.get_owned(session, pat_id, profile_id)
+        if row is None or row.revoked:
+            return False
+        row.revoked = True
+        await session.flush()
+        return True
+
+
+class PermissionRepository(UserBaseRepository):
+    def __init__(self):
+        super().__init__(Permission)
+
+    async def list_all(self, session: AsyncSession) -> List[Permission]:
+        result = await session.execute(select(Permission).order_by(Permission.resource, Permission.action))
+        return list(result.scalars().all())
+
+    async def get_by_name(self, session: AsyncSession, name: str) -> Optional[Permission]:
+        result = await session.execute(select(Permission).where(Permission.name == name))
+        return result.scalar_one_or_none()
+
+
+class RolePermissionRepository(UserBaseRepository):
+    def __init__(self):
+        super().__init__(RolePermission)
+
+    async def get_permissions_for_role(self, session: AsyncSession, role_id: int) -> List[Permission]:
+        result = await session.execute(
+            select(Permission)
+            .join(RolePermission, RolePermission.permission_id == Permission.id)
+            .where(RolePermission.role_id == role_id)
+        )
+        return list(result.scalars().all())
+
+    async def get_permissions_for_role_names(self, session: AsyncSession, role_names: List[str]) -> List[Permission]:
+        if not role_names:
+            return []
+        result = await session.execute(
+            select(Permission)
+            .join(RolePermission, RolePermission.permission_id == Permission.id)
+            .join(AvailableRole, AvailableRole.id == RolePermission.role_id)
+            .where(AvailableRole.name.in_(role_names))
+            .distinct()
+        )
+        return list(result.scalars().all())
+
+    async def set_role_permissions(self, session: AsyncSession, role_id: int, permission_ids: List[int]) -> None:
+        """Replace the set of permissions for a role."""
+        await session.execute(
+            text('DELETE FROM "Web_role_permission" WHERE role_id = :rid'),
+            {"rid": role_id},
+        )
+        for pid in permission_ids:
+            session.add(RolePermission(role_id=role_id, permission_id=pid))
+        await session.flush()
+
+
+class PageAccessRepository(UserBaseRepository):
+    def __init__(self):
+        super().__init__(PageAccess)
+
+    async def get_by_key(self, session: AsyncSession, page_key: str) -> Optional[PageAccess]:
+        result = await session.execute(select(PageAccess).where(PageAccess.page_key == page_key))
+        return result.scalar_one_or_none()
+
+    async def list_all(self, session: AsyncSession) -> List[PageAccess]:
+        result = await session.execute(select(PageAccess).order_by(PageAccess.page_key))
+        return list(result.scalars().all())
+
+    async def upsert_with_members(
+        self,
+        session: AsyncSession,
+        *,
+        page_key: str,
+        description: Optional[str],
+        is_public: bool,
+        allowed_role_names: List[str],
+        allowed_profile_ids: List[int],
+    ) -> PageAccess:
+        existing = await self.get_by_key(session, page_key)
+        if existing:
+            existing.description = description
+            existing.is_public = is_public
+            existing.updated_at = datetime.utcnow()
+            page = existing
+        else:
+            page = PageAccess(page_key=page_key, description=description, is_public=is_public)
+            session.add(page)
+        await session.flush()
+
+        await session.execute(
+            text('DELETE FROM "Web_page_access_role" WHERE page_access_id = :pid'),
+            {"pid": page.id},
+        )
+        await session.execute(
+            text('DELETE FROM "Web_page_access_user" WHERE page_access_id = :pid'),
+            {"pid": page.id},
+        )
+        for role_name in allowed_role_names:
+            session.add(PageAccessRole(page_access_id=page.id, role_name=role_name))
+        for profile_id in allowed_profile_ids:
+            session.add(PageAccessUser(page_access_id=page.id, profile_id=profile_id))
+        await session.flush()
+        await session.refresh(page)
+        return page
+
+    async def delete_by_key(self, session: AsyncSession, page_key: str) -> bool:
+        result = await session.execute(
+            text('DELETE FROM "Web_page_access" WHERE page_key = :k'),
+            {"k": page_key},
+        )
+        await session.flush()
+        return result.rowcount > 0
+
+    async def get_allowed_roles(self, session: AsyncSession, page_access_id: int) -> List[str]:
+        result = await session.execute(
+            select(PageAccessRole.role_name).where(PageAccessRole.page_access_id == page_access_id)
+        )
+        return [row[0] for row in result.all()]
+
+    async def get_allowed_user_profile_ids(self, session: AsyncSession, page_access_id: int) -> List[int]:
+        result = await session.execute(
+            select(PageAccessUser.profile_id).where(PageAccessUser.page_access_id == page_access_id)
+        )
+        return [row[0] for row in result.all()]
+
+    async def check_access(
+        self,
+        session: AsyncSession,
+        *,
+        page_key: str,
+        profile_id: Optional[int],
+        role_names: List[str],
+    ) -> tuple[bool, str]:
+        """Decide whether a user may access `page_key`.
+
+        Roles are re-read from the DB when `profile_id` is supplied — the JWT's
+        baked-in `roles` claim becomes stale the moment an admin grants or
+        revokes a role mid-session, and that staleness was the source of the
+        "I have access but the tool still says disabled" glitch. The fresh DB
+        read is one indexed SELECT per call; it makes role grants take effect
+        on the next request rather than on next sign-in.
+
+        SuperAdmin always passes — that role is the platform's protected
+        oversight tier and explicitly bypasses per-page rules. Regular Admin
+        is *not* bypassed: admins can grant themselves access through
+        /admin/page-access if they want it, the same as any other role.
+        """
+        # Fresh roles from the DB are authoritative whenever we know the profile —
+        # including an EMPTY result: falling back to the token's claim there let a
+        # user whose roles were all revoked keep them until the token expired.
+        # `role_names` is used only for callers without a profile_id.
+        effective_roles = list(role_names)
+        if profile_id is not None:
+            effective_roles = list(await user_role_repo.get_user_role_names(session, profile_id) or [])
+
+        # SuperAdmin bypass only — see docstring.
+        if "SuperAdmin" in effective_roles:
+            return (True, "role")
+
+        page = await self.get_by_key(session, page_key)
+        if page is None:
+            return (False, "not_found")
+        if page.is_public:
+            return (True, "public")
+        if profile_id is not None:
+            user_ids = await self.get_allowed_user_profile_ids(session, page.id)
+            if profile_id in user_ids:
+                return (True, "user_override")
+        allowed_roles = await self.get_allowed_roles(session, page.id)
+        if any(r in allowed_roles for r in effective_roles):
+            return (True, "role")
+        return (False, "denied")
+
+
 # Repository instances
 jwt_user_repo = JWTUserRepository()
 user_profile_repo = UserProfileRepository()
@@ -1299,4 +1682,152 @@ user_organization_repo = UserOrganizationRepository()
 user_education_repo = UserEducationRepository()
 user_expertise_repo = UserExpertiseRepository()
 available_role_repo = AvailableRoleRepository()
-available_country_repo = AvailableCountryRepository() 
+available_country_repo = AvailableCountryRepository()
+oauth_identity_repo = OAuthIdentityRepository()
+oauth_state_repo = OAuthStateRepository()
+oauth_cli_result_repo = OAuthCliResultRepository()
+personal_access_token_repo = PersonalAccessTokenRepository()
+permission_repo = PermissionRepository()
+role_permission_repo = RolePermissionRepository()
+page_access_repo = PageAccessRepository() 
+
+class AdminSettingRepository:
+    """Repository for the Web_admin_setting key/value store. Values are
+    Fernet-encrypted at rest using the same key as OAuth tokens — see
+    `core.security.encrypt_token` / `decrypt_token`. The repo stores
+    encrypted blobs only; encryption/decryption is the caller's responsibility
+    so we never accidentally leak plaintext through SQL logs."""
+
+    async def get(self, session: AsyncSession, key: str) -> Optional[AdminSetting]:
+        # Use ORM select so JSON deserialization is handled by SQLAlchemy.
+        result = await session.execute(
+            select(AdminSetting).where(AdminSetting.key == key).limit(1)
+        )
+        return result.scalar_one_or_none()
+
+    async def upsert(
+        self,
+        session: AsyncSession,
+        key: str,
+        value_enc: Optional[str],
+        allowed_role_names: Optional[List[str]],
+        updated_by: Optional[int],
+    ) -> AdminSetting:
+        # Use the ORM for both insert and update so SQLAlchemy serializes the
+        # JSON column for us — passing a Python list directly through raw SQL
+        # via asyncpg requires explicit json.dumps and is brittle.
+        existing_row = await session.execute(
+            select(AdminSetting).where(AdminSetting.key == key).limit(1)
+        )
+        existing = existing_row.scalar_one_or_none()
+        now = datetime.utcnow()
+        if existing:
+            existing.value_enc = value_enc
+            existing.allowed_role_names = allowed_role_names
+            existing.updated_by = updated_by
+            existing.updated_at = now
+            await session.flush()
+            await session.refresh(existing)
+            return existing
+        row = AdminSetting(
+            key=key,
+            value_enc=value_enc,
+            allowed_role_names=allowed_role_names,
+            updated_by=updated_by,
+        )
+        session.add(row)
+        await session.flush()
+        await session.refresh(row)
+        return row
+
+    async def delete(self, session: AsyncSession, key: str) -> bool:
+        result = await session.execute(
+            text('DELETE FROM "Web_admin_setting" WHERE key = :k'),
+            {"k": key},
+        )
+        return (result.rowcount or 0) > 0
+
+
+admin_setting_repo = AdminSettingRepository()
+
+
+# ---------------------------------------------------------------------------
+# Identity provisioning (Phase 1 unification)
+# ---------------------------------------------------------------------------
+
+async def provision_identity(
+    session: AsyncSession,
+    *,
+    email: str,
+    full_name: Optional[str] = None,
+    password_hash: Optional[str] = None,
+    default_role: str = "Curator",
+    existing_profile: Optional[UserProfile] = None,
+) -> tuple:
+    """Single source of truth for creating/linking a BrainKB identity.
+
+    Idempotently guarantees that, for ``email``, there is:
+      * a canonical ``Web_user_profile`` (the user of record),
+      * a ``Web_jwtuser`` credential row linked to it via ``profile_id``,
+      * at least one role (``default_role``) on the profile,
+      * ``Admin`` + ``SuperAdmin`` if the email is in the bootstrap allowlist.
+
+    The caller owns the session/transaction (this does NOT commit). OAuth's rich
+    profile matching (by oauth-identity / orcid) stays in the router, which
+    passes the already-resolved profile via ``existing_profile``; password
+    onboarding passes just ``email`` + ``password_hash``. A pre-existing
+    credential's password is never overwritten here (login stays deterministic).
+
+    Returns ``(profile, jwt_user, role_names)``.
+    """
+    import secrets as _secrets
+    from core.security import get_password_hash  # lazy: avoid import cycle
+    from core.models.user import UserRoleEnum
+
+    email = (email or "").strip()
+    if not email:
+        raise HTTPException(status_code=400, detail="email is required to provision an identity")
+    display_name = full_name or email.split("@")[0]
+
+    # 1) Canonical profile — reuse the resolved one, else find/create by email.
+    profile = existing_profile or await user_profile_repo.get_by_email(session, email)
+    if profile is None:
+        profile = await user_profile_repo.create_profile(session, name=display_name, email=email)
+
+    # 2) Credential row (get-or-create). get_by_email_any_status avoids
+    #    re-inserting (and colliding on the unique email) for inactive shells.
+    jwt_user = await jwt_user_repo.get_by_email_any_status(session, email)
+    if jwt_user is None:
+        # OAuth/no-password onboarding gets an unusable random secret; a real
+        # hash is used only when the caller set a password (registration).
+        secret = password_hash or get_password_hash(_secrets.token_urlsafe(48))
+        jwt_user = await jwt_user_repo.create_user(
+            session=session, full_name=display_name, email=email, password=secret,
+        )
+
+    # 3) Link credential -> profile (the whole point of Phase 1). Set only when
+    #    unset/stale so we never thrash an already-correct link.
+    if getattr(jwt_user, "profile_id", None) != profile.id:
+        jwt_user.profile_id = profile.id
+        jwt_user.updated_at = datetime.utcnow()
+        await session.flush()
+
+    # 4) Default role if the profile has none yet.
+    role_names = await user_role_repo.get_user_role_names(session, profile.id)
+    if not role_names and default_role:
+        await user_role_repo.assign_role(
+            session, profile_id=profile.id, role=default_role, is_active=True,
+        )
+        role_names = [default_role]
+
+    # 5) Bootstrap-superadmin allowlist: elevate on first sight. Seed both Admin
+    #    (permissions / page access) and SuperAdmin (the protected marker).
+    if (profile.email or "").lower() in config.bootstrap_superadmin_emails:
+        for role_name in (UserRoleEnum.ADMIN.value, UserRoleEnum.SUPERADMIN.value):
+            if role_name not in role_names:
+                await user_role_repo.assign_role(
+                    session, profile_id=profile.id, role=role_name, is_active=True,
+                )
+                role_names.append(role_name)
+
+    return profile, jwt_user, role_names

@@ -12,12 +12,27 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.websockets import WebSocket as StarletteWebSocket
 
 from core.configure_logging import configure_logging
+from core.metrics import setup_metrics
 from core.routers.index import router as index_router
-from core.routers.jwt_auth import router as jwt_router 
-from core.routers.structsense import router as structsense_router
+from core.routers.jwt_auth import router as jwt_router
 from core.database import init_db_pool, get_db_pool, debug_pool_status
 from core.configuration import load_environment
-from motor.motor_asyncio import AsyncIOMotorClient
+
+# SynthScholar (PRISMA literature review). Imports are lazy-guarded so a
+# missing `synthscholar` library doesn't crash the rest of ml_service —
+# the router simply won't mount and the /api/synth-scholar/* surface returns 404.
+# `except Exception`, not `except ImportError`: a transitive dependency conflict
+# surfaces as AttributeError/RuntimeError, not ImportError. The structsense chain
+# took every worker down that way (aiohttp.SocketTimeoutError missing under the
+# aiohttp==3.8.6 pin), and this guard would have let the same thing through.
+try:
+    from core.synth_scholar.routes import router as synth_scholar_router
+    from core.synth_scholar.database import init_db as init_synth_scholar_db, close_db as close_synth_scholar_db
+    from core.synth_scholar.store import fix_stuck_reviews as fix_synth_scholar_stuck_reviews
+    _SYNTH_SCHOLAR_AVAILABLE = True
+except Exception as _exc:  # noqa: BLE001 - see comment above
+    _SYNTH_SCHOLAR_AVAILABLE = False
+    _SYNTH_SCHOLAR_IMPORT_ERROR = _exc
 
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -44,24 +59,24 @@ async def lifespan(app: FastAPI):
         logger.error(f"Failed to initialize database pool: {e}")
         raise
 
-    # Initialize MongoDB client (reused across all requests)
-    try:
-        env = load_environment()
-        mongo_url = env.get("MONGO_DB_URL")
-        if mongo_url:
-            app.state.mongo_client = AsyncIOMotorClient(
-                mongo_url,
-                serverSelectionTimeoutMS=5000,
-                connectTimeoutMS=5000,
-                maxPoolSize=50,  # Connection pool size
-                minPoolSize=5    # Minimum connections to maintain
-            )
-            logger.info("MongoDB client initialized successfully")
-        else:
-            app.state.mongo_client = None
-    except Exception as e:
-        logger.warning(f"Failed to initialize MongoDB client: {e}")
-        app.state.mongo_client = None
+    # Initialise SynthScholar (PRISMA review) tables and recover any sessions
+    # that were running when the server last shut down. Failures here are
+    # logged but non-fatal so the rest of ml_service still boots.
+    if _SYNTH_SCHOLAR_AVAILABLE:
+        try:
+            await init_synth_scholar_db()
+            stuck = await fix_synth_scholar_stuck_reviews()
+            if stuck:
+                logger.warning("SynthScholar: marked %d stuck review(s) as FAILED on startup", stuck)
+            logger.info("SynthScholar: database ready")
+        except Exception as e:
+            logger.error("SynthScholar startup failed (continuing without it): %s", e)
+    else:
+        logger.warning(
+            "SynthScholar disabled — import failed: %s. Install `synthscholar` "
+            "and `sqlalchemy[asyncio]` to enable.",
+            _SYNTH_SCHOLAR_IMPORT_ERROR,
+        )
 
     yield
 
@@ -104,14 +119,13 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.error(f"Error during shutdown: {e}")
 
-    # Close MongoDB client
-    try:
-        if hasattr(app.state, 'mongo_client') and app.state.mongo_client:
-            print(f"[APP SHUTDOWN] Closing MongoDB client...")
-            app.state.mongo_client.close()
-            logger.info("MongoDB client closed successfully")
-    except Exception as e:
-        logger.error(f"Error closing MongoDB client: {e}")
+    # Dispose the SynthScholar SQLAlchemy engine.
+    if _SYNTH_SCHOLAR_AVAILABLE:
+        try:
+            await close_synth_scholar_db()
+            logger.info("SynthScholar: SQLAlchemy engine disposed")
+        except Exception as e:
+            logger.error("SynthScholar shutdown error: %s", e)
 
     logger.info("FastAPI shutdown complete")
 
@@ -122,19 +136,70 @@ app = FastAPI(
     version="1.0.0"
 )
 
+# Prometheus metrics at /metrics (core/metrics.py)
+setup_metrics(app)
+
 # Load environment to check if we're in development
 env = load_environment()
 env_state = env.get("ENV_STATE", "production").lower()
 
 # CORS Configuration
-origins = [
+# Browser origins allowed to call this service. Kept identical across the four
+# BrainKB services, which each hold their own copy and had drifted apart.
+# CORS_ALLOWED_ORIGINS (comma-separated) adds to these without a code change.
+#
+# Worth knowing when a fetch to this service reports "No Access-Control-Allow-Origin":
+# check whether the service is actually up first. The ALB's own 502 page carries no
+# CORS headers, so an ml_service that failed to boot presents in the browser as a
+# CORS misconfiguration — which is exactly how the aiohttp 3.8.6 outage looked.
+_DEFAULT_ORIGINS = [
+    "https://brainkb.org",
+    "https://www.brainkb.org",
     "https://beta.brainkb.org",
-    "http://localhost",
+    "https://sandbox.brainkb.org",
     "http://localhost:3000",
-    "http://localhost:3001",
     "http://127.0.0.1:3000",
-    "http://127.0.0.1:3001",
 ]
+origins = sorted({
+    *_DEFAULT_ORIGINS,
+    *(o.strip() for o in os.getenv("CORS_ALLOWED_ORIGINS", "").split(",") if o.strip()),
+})
+
+class _ErrorsInsideCORS:
+    """Turn an uncaught exception into a JSON 500 *inside* CORSMiddleware.
+
+    FastAPI's Exception handler runs in ServerErrorMiddleware, the outermost layer —
+    outside CORS — so its 500 has no Access-Control-Allow-Origin and the browser
+    reports "blocked by CORS policy" instead of the error. Raw ASGI (not
+    BaseHTTPMiddleware) so SSE and other streamed responses pass through untouched;
+    once a response has started it is left to fail as before."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        started = False
+
+        async def _send(message):
+            nonlocal started
+            if message["type"] == "http.response.start":
+                started = True
+            await send(message)
+        try:
+            await self.app(scope, receive, _send)
+        except Exception as exc:
+            if started:
+                raise
+            logger.error("Unhandled exception: %s: %s [Path: %s, Method: %s]", type(exc).__name__, exc,
+                         scope.get("path"), scope.get("method"), exc_info=True)
+            from starlette.responses import JSONResponse as _JSON
+            await _JSON({"detail": "Internal server error"}, status_code=500)(scope, receive, send)
+
+
+# Added before CORS so it sits inside it (later add_middleware calls wrap earlier ones).
+app.add_middleware(_ErrorsInsideCORS)
 
 app.add_middleware(
     CORSMiddleware,
@@ -149,7 +214,8 @@ app.add_middleware(CorrelationIdMiddleware)
 # Include routers
 app.include_router(index_router, prefix="/api")
 app.include_router(jwt_router, prefix="/api", tags=["Security"])
-app.include_router(structsense_router, prefix="/api", tags=["Multi-agent Systems"])
+if _SYNTH_SCHOLAR_AVAILABLE:
+    app.include_router(synth_scholar_router, prefix="/api")
 
 # Exception handlers
 @app.exception_handler(HTTPException)

@@ -2,7 +2,7 @@ import logging
 
 from fastapi import APIRouter, HTTPException, status, Depends
 
-from core.database import connect_postgres, get_user, insert_data, get_scopes_by_user
+from core.database import get_db_connection, insert_data, get_scopes_by_user
 from core.models.user import UserIn, LoginUserIn
 from core.security import get_password_hash, authenticate_user, create_access_token
 
@@ -11,24 +11,26 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
-@router.post("/register", status_code=201)
-async def register(user: UserIn, conn=Depends(connect_postgres)):
-
-    if await get_user(conn=conn, email=user.email):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="A user with that email already exists",
-        )
-    hashed_password = get_password_hash(user.password)
-
-    return await insert_data(
-        conn=conn, fullname=user.full_name, email=user.email, password=hashed_password
+@router.post("/register", include_in_schema=False)
+async def register(user: UserIn):
+    """Self-registration is DISABLED — no separate register step. Users onboard by
+    signing in with Globus / ORCID / GitHub (profile auto-created on first login)."""
+    raise HTTPException(
+        status_code=status.HTTP_405_METHOD_NOT_ALLOWED,
+        detail=("Self-registration is disabled. Sign in with Globus / ORCID / GitHub "
+                "— your account is created automatically on first login."),
     )
 
 
-@router.post("/token")
-async def login(user: LoginUserIn, conn=Depends(connect_postgres)):
-    user = await authenticate_user(user.email, user.password, conn)
-    scopes = await get_scopes_by_user(user_id=user["id"])
-    access_token = create_access_token(user["email"], scopes)
-    return {"access_token": access_token, "token_type": "bearer"}
+@router.post("/login")
+@router.post("/token", include_in_schema=False)  # deprecated alias of /login
+async def login(user: LoginUserIn):
+    """
+    Authenticate (password) and return a JWT. Primary path is `/api/login`;
+    `/api/token` is a deprecated alias.
+    """
+    async with get_db_connection() as conn:
+        authenticated_user = await authenticate_user(user.email, user.password, conn)
+        scopes = await get_scopes_by_user(user_id=authenticated_user["id"], conn=conn)
+        access_token = create_access_token(authenticated_user["email"], scopes)
+        return {"access_token": access_token, "token_type": "bearer"}
