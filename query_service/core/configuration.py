@@ -93,6 +93,10 @@ def load_environment(env_name="production"):
         "GRAPHDATABASE_PORT": os.getenv("GRAPHDATABASE_PORT", 7878),
         "GRAPHDATABASE_TYPE": os.getenv("GRAPHDATABASE_TYPE", "OXIGRAPH"),
         "GRAPHDATABASE_REPOSITORY": os.getenv("GRAPHDATABASE_REPOSITORY"),
+        # GRAPHDATABASE_TYPE=STORAGE_API: the BrainKB Storage API in front of QLever (core/storage_api.py)
+        "STORAGE_API_URL": os.getenv("STORAGE_API_URL"),
+        "STORAGE_API_TOKEN": os.getenv("STORAGE_API_TOKEN"),
+        "STORAGE_API_TIMEOUT": os.getenv("STORAGE_API_TIMEOUT", "300"),
         # Data release
         "RAPID_RELEASE_FILE": os.getenv("RAPID_RELEASE_FILE"),
         # Default named graph for ingestion
