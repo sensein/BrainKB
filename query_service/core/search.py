@@ -10,14 +10,14 @@
 # @File    : search.py
 
 """
-Hybrid search: Postgres is a full-text **locator** index, Oxigraph is the source
+Hybrid search: Postgres is a full-text **locator** index, the graph database is the source
 of truth for the data.
 
 At ingest time each subject's literal text is indexed into `graph_search_index`
 along with its named graph and owning space (workspace). A search query runs in
 Postgres (fast, access-filtered by space visibility/membership) to LOCATE the
 matching subjects, then the actual triples for that page of hits are fetched from
-Oxigraph.
+the graph database.
 
 Access model (identical to spaces):
   * anonymous  -> public-space subjects only
@@ -30,11 +30,9 @@ import logging
 from typing import Any, Dict, List, Optional
 from urllib.parse import quote
 
-import httpx
 
 from core.database import get_db_connection
-from core.shared import get_oxigraph_auth
-from core.graph_database_connection_manager import _get_endpoint
+from core.graph_database_connection_manager import sparql_query_response
 from core.provenance import query_provenance_jsonld
 from core.spaces import get_space_for_graph
 
@@ -44,15 +42,7 @@ logger = logging.getLogger(__name__)
 async def _sparql_select(query: str) -> List[Dict[str, Any]]:
     """Run a SPARQL SELECT and return its bindings (empty list on error)."""
     try:
-        endpoint = _get_endpoint("get")
-        auth = get_oxigraph_auth()
-        async with httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=15.0)) as client:
-            resp = await client.post(
-                endpoint,
-                data={"query": query},
-                headers={"Accept": "application/sparql-results+json"},
-                auth=auth,
-            )
+        resp = await sparql_query_response(query, accept="application/sparql-results+json", timeout=120.0)
         if resp.status_code != 200:
             logger.warning("[search] SELECT failed (HTTP %s): %s", resp.status_code, (resp.text or "")[:400])
             return []
@@ -67,7 +57,7 @@ async def index_graph_subjects(named_graph_iri: str, delta_graph: Optional[str] 
     (Re)index the subjects of a named graph into the Postgres locator index.
 
     Each subject's searchable text is the concatenation of its literal objects,
-    read from Oxigraph. When `delta_graph` is given, only subjects touched by that
+    read from the graph database. When `delta_graph` is given, only subjects touched by that
     job are (re)indexed (their full text is still read from the target graph).
     Best-effort — returns the number of subjects indexed (0 on failure).
     """
@@ -141,7 +131,7 @@ async def search(q: str, caller: Optional[str], space_slug: Optional[str] = None
                  limit: int = 25, offset: int = 0) -> Dict[str, Any]:
     """
     Locate matching subjects in Postgres (access-filtered), then fetch their triples
-    from Oxigraph. `caller` is the user email, or None for anonymous.
+    from the graph database. `caller` is the user email, or None for anonymous.
     """
     # Build the access-filtered locator query. Access is authoritative from the
     # spaces tables (joined live), so visibility flips need no reindex.
@@ -184,7 +174,7 @@ async def search(q: str, caller: Optional[str], space_slug: Optional[str] = None
             "snippet": (text[:240] + "…") if len(text) > 240 else text,
         })
 
-    # Fetch the located subjects' triples from Oxigraph (the source of truth).
+    # Fetch the located subjects' triples from the graph database (the source of truth).
     data = None
     if hits:
         construct = "CONSTRUCT { ?s ?p ?o } WHERE { " + " UNION ".join(

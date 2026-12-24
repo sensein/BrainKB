@@ -35,6 +35,7 @@ _BASELINE_ROLES: list[tuple[str, str, str]] = [
     ("Knowledge Contributor", "Knowledge", "Contributes knowledge artifacts."),
     ("Evidence Tracer", "Knowledge", "Links evidence to claims."),
     ("Provenance Tracker", "Knowledge", "Tracks provenance metadata."),
+    ("Analyst", "Analysis", "Analyzes the knowledge base; may join it with approved outside SPARQL endpoints (federated queries)."),
     ("Moderator", "Community", "Moderates community discussions."),
     ("Ambassador", "Community", "Community ambassador."),
 ]
