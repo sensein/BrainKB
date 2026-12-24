@@ -1,7 +1,8 @@
 # Ingestion integration tests
 
 These tests exercise the real raw-RDF route, background ingestion worker,
-PostgreSQL job records, Oxigraph registry/domain/delta graphs, SPARQL retrieval,
+PostgreSQL job records, registry/domain/delta graphs in QLever (through the
+BrainKB Storage API), SPARQL retrieval,
 and PROV-O provenance writes. The fixture is entirely synthetic.
 
 JWT signature and scope checks execute normally. User lookup and global-role
@@ -17,8 +18,21 @@ copy of those tables. It is not a full-server startup or migration test.
 
 ## Reproduce on Linux or macOS
 
-Requires Docker Compose, Python 3.12, and available local ports 55432/17878.
-Run from `query_service` in a fresh virtual environment:
+Requires Docker Compose, Python 3.12, and available local ports 55432/18080/17001.
+
+First start a disposable Storage API from a checkout of
+[sensein/qlever_database](https://github.com/sensein/qlever_database):
+
+```sh
+QLEVER_ACCESS_TOKEN=disposable-test-token ADMIN_PASSWORD=disposable-test-password \
+POSTGRES_PASSWORD=disposable-test-password API_PORT=18080 QLEVER_PORT=17001 \
+QLEVER_MEMORY=4G QLEVER_CACHE=1G docker compose -p brainkb-storage up -d --build --wait
+```
+
+Remove it afterward with `docker compose -p brainkb-storage down -v`. The tests
+create their own Storage API tokens with that admin password.
+
+Then run from `query_service` in a fresh virtual environment:
 
 ```sh
 python -m pip install -r requirements.txt
@@ -45,6 +59,8 @@ agent provenance can remain until the disposable container is removed.
 ## Assertions and failure diagnosis
 
 - Successful ingestion preserves RDF terms, including typed/language literals.
+  One known difference: QLever returns whole numbers as `xsd:int`, whatever
+  integer type was loaded; the test treats `xsd:int` and `xsd:integer` as equal.
 - The domain graph and per-job delta match the fixture exactly.
 - Provenance links the job activity to its user ID, target graph, and status.
 - Malformed RDF results in an effective failed status and no domain triples.

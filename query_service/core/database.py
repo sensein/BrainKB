@@ -441,7 +441,7 @@ async def get_user(email: str, conn: Optional[asyncpg.Connection] = None,
 
 
 # ============================================================================
-# Job Tracking Functions for Oxigraph Upload/Ingest
+# Job Tracking Functions for the graph database Upload/Ingest
 # ============================================================================
 
 async def create_job(
