@@ -99,3 +99,42 @@ def healthy(client: Optional[httpx.Client] = None) -> bool:
     except Exception as e:
         logger.error(f"Storage API health check failed: {e}")
         return False
+
+
+# ---------------------------------------------------------------------------
+# Async calls that return the HTTP response, for callers that read the status
+# and body themselves (core/graph_database_connection_manager.py).
+# ---------------------------------------------------------------------------
+
+FORMATS = {
+    "application/sparql-results+json": "json",
+    "text/turtle": "turtle",
+    "text/csv": "csv",
+    "text/tab-separated-values": "tsv",
+    "application/sparql-results+xml": "xml",
+}
+
+
+async def _apost(path: str, timeout: float, **kwargs) -> httpx.Response:
+    url, token, _ = _settings()
+    async with httpx.AsyncClient(timeout=httpx.Timeout(timeout, connect=15.0)) as client:
+        return await client.post(f"{url}{path}", headers={"Authorization": f"Bearer {token}"}, **kwargs)
+
+
+async def query_response(sparql: str, accept: str, timeout: float, graphs: Optional[List[str]] = None) -> httpx.Response:
+    body: Dict[str, Any] = {"query": sparql, "format": FORMATS.get(accept, "json")}
+    if graphs is not None:
+        body["graphs"] = graphs
+    return await _apost("/query", timeout, json=body)
+
+
+async def update_response(sparql: str, timeout: float) -> httpx.Response:
+    return await _apost("/sparql-update", timeout, json={"update": sparql})
+
+
+async def graph_post_response(graph_iri: str, payload: bytes, content_type: str, timeout: float) -> httpx.Response:
+    """Add triples to a named graph (the Storage API's file upload; one transaction)."""
+    name, fmt = ("data.nt", "ntriples") if "n-triples" in content_type else ("data.ttl", "turtle")
+    return await _apost("/graph", timeout, files={"file": (name, payload, content_type)},
+                        data={"graph": graph_iri, "format": fmt})
+

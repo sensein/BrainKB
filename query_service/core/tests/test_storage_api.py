@@ -103,3 +103,44 @@ class ConnectionManagerTests(unittest.TestCase):
     def test_other_database_types_are_unchanged(self):
         self.assertFalse(storage_api.enabled({"GRAPHDATABASE_TYPE": "OXIGRAPH"}))
         self.assertFalse(storage_api.enabled({}))
+
+
+class ResponseHelperTests(unittest.TestCase):
+    """The helpers spaces, provenance and search use: they return the database's HTTP response."""
+
+    def setUp(self):
+        self.calls = []
+        for target, name in ((gdb, "_get_cached_env"), (storage_api, "load_environment")):
+            p = patch.object(target, name, lambda: ENV)
+            p.start()
+            self.addCleanup(p.stop)
+
+        async def apost(path, timeout, **kwargs):
+            self.calls.append((path, kwargs))
+            return httpx.Response(200, json={})
+        p = patch.object(storage_api, "_apost", apost)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def run_(self, coro):
+        import asyncio
+        return asyncio.run(coro)
+
+    def test_query_asks_for_the_format_the_caller_wants(self):
+        self.run_(gdb.sparql_query_response("CONSTRUCT { ?s ?p ?o } WHERE { ?s ?p ?o }", accept="text/turtle"))
+        self.assertEqual(self.calls[-1], ("/query", {"json": {"query": "CONSTRUCT { ?s ?p ?o } WHERE { ?s ?p ?o }",
+                                                             "format": "turtle"}}))
+        self.run_(gdb.sparql_query_response("ASK {}"))
+        self.assertEqual(self.calls[-1][1]["json"]["format"], "json")
+
+    def test_update(self):
+        self.run_(gdb.sparql_update_response("DROP SILENT GRAPH <urn:g>"))
+        self.assertEqual(self.calls[-1], ("/sparql-update", {"json": {"update": "DROP SILENT GRAPH <urn:g>"}}))
+
+    def test_graph_upload_names_the_graph(self):
+        self.run_(gdb.graph_store_post_response("urn:g", b"<urn:a> <urn:p> <urn:b> .", "text/turtle"))
+        path, kwargs = self.calls[-1]
+        self.assertEqual(path, "/graph")
+        self.assertEqual(kwargs["data"], {"graph": "urn:g", "format": "turtle"})
+        self.assertEqual(kwargs["files"]["file"][0], "data.ttl")
+

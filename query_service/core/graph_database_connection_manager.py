@@ -24,7 +24,9 @@ import sys
 from core.configuration import load_environment
 import concurrent.futures
 from typing import List, Dict, Any, Optional, Tuple
-from core.shared import contains_ip
+from core.shared import contains_ip, get_oxigraph_auth, get_oxigraph_endpoint
+import httpx
+from urllib.parse import quote
 from core import storage_api
 import asyncio
 from functools import lru_cache
@@ -143,6 +145,41 @@ def _connectionmanager(request_type="get"):
         return sparql
     except Exception as e:
         raise ConnectionError(f"Failed to connect to the graph database: {str(e)}")
+
+
+# ---------------------------------------------------------------------------
+# HTTP calls for code that reads the response itself (spaces, provenance, search).
+# They return the httpx.Response of whichever database is configured, so callers
+# do not need to know its type, address or login.
+# ---------------------------------------------------------------------------
+
+async def sparql_query_response(query: str, accept: str = "application/sparql-results+json",
+                                timeout: float = 60.0) -> httpx.Response:
+    """Run a SPARQL query; `accept` picks the result format (JSON for SELECT/ASK, Turtle for CONSTRUCT)."""
+    if storage_api.enabled(_get_cached_env()):
+        return await storage_api.query_response(query, accept, timeout)
+    async with httpx.AsyncClient(timeout=httpx.Timeout(timeout, connect=15.0)) as client:
+        return await client.post(_get_endpoint("get"), data={"query": query}, headers={"Accept": accept},
+                                 auth=get_oxigraph_auth())
+
+
+async def sparql_update_response(update: str, timeout: float = 60.0) -> httpx.Response:
+    """Run a SPARQL Update."""
+    if storage_api.enabled(_get_cached_env()):
+        return await storage_api.update_response(update, timeout)
+    async with httpx.AsyncClient(timeout=httpx.Timeout(timeout, connect=15.0)) as client:
+        return await client.post(_get_endpoint("post"), data={"update": update}, auth=get_oxigraph_auth())
+
+
+async def graph_store_post_response(graph_iri: str, payload: bytes, content_type: str = "text/turtle",
+                                    timeout: float = 60.0) -> httpx.Response:
+    """Add triples to a named graph (Graph Store Protocol POST: merges into the graph)."""
+    if storage_api.enabled(_get_cached_env()):
+        return await storage_api.graph_post_response(graph_iri, payload, content_type, timeout)
+    url = f"{get_oxigraph_endpoint()}?graph={quote(graph_iri, safe='')}"
+    async with httpx.AsyncClient(timeout=httpx.Timeout(timeout, connect=15.0)) as client:
+        return await client.post(url, content=payload, headers={"Content-Type": content_type},
+                                 auth=get_oxigraph_auth())
 
 
 def test_connection():
