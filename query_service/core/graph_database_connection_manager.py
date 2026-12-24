@@ -16,179 +16,74 @@
 # @File    : graph_database_connection_manager.py
 # @Software: PyCharm
 
-from SPARQLWrapper import SPARQLWrapper, BASIC, GET, JSON, POST
+"""The graph database: QLever, reached through the BrainKB Storage API (core/storage_api.py).
+
+Every query and write in query_service goes through the functions below. The Storage
+API checks each request, runs writes as transactions and can limit a query to a list
+of graphs. Settings: STORAGE_API_URL, STORAGE_API_TOKEN.
+"""
 from rdflib import Graph, URIRef, Literal, RDF, XSD
-from core.shared import ValueNotSetException
 import logging
 import sys
-from core.configuration import load_environment
 import concurrent.futures
-from typing import List, Dict, Any, Optional, Tuple
-from core.shared import contains_ip
+from typing import List, Dict, Any, Optional
 import asyncio
-from functools import lru_cache
+
+import httpx
+
+from core import storage_api
 
 logger = logging.getLogger(__name__)
 
-# Cache environment variables to avoid repeated file system operations
-# This is loaded once at module import time and cached
-_ENV_CACHE: Optional[Dict[str, Any]] = None
 
-def _get_cached_env() -> Dict[str, Any]:
-    """Get cached environment variables, loading once if needed."""
-    global _ENV_CACHE
-    if _ENV_CACHE is None:
-        _ENV_CACHE = load_environment()
-    return _ENV_CACHE
+# ---------------------------------------------------------------------------
+# HTTP calls for code that reads the response itself (spaces, provenance,
+# search, ingest). They return the Storage API's httpx.Response.
+# ---------------------------------------------------------------------------
 
-# Cache endpoint configurations to avoid repeated string operations
-_ENDPOINT_CACHE: Dict[Tuple[str, str], str] = {}
+async def sparql_query_response(query: str, accept: str = "application/sparql-results+json",
+                                timeout: float = 60.0) -> httpx.Response:
+    """Run a SPARQL query; `accept` picks the result format (JSON for SELECT/ASK, Turtle for CONSTRUCT)."""
+    return await storage_api.query_response(query, accept, timeout)
 
-def _get_endpoint(request_type: str) -> str:
-    """
-    Get cached endpoint URL for the given request type.
-    This avoids repeated string operations and environment lookups.
-    """
-    cache_key = (request_type, "endpoint")
-    if cache_key in _ENDPOINT_CACHE:
-        return _ENDPOINT_CACHE[cache_key]
-    
-    env = _get_cached_env()
-    graphdatabase_hostname = env["GRAPHDATABASE_HOSTNAME"]
-    graphdatabase_port = env["GRAPHDATABASE_PORT"]
-    graphdatabase_type = env["GRAPHDATABASE_TYPE"]
-    graphdatabase_repository = env.get("GRAPHDATABASE_REPOSITORY")
-    
-    if graphdatabase_type == "GRAPHDB":
-        if request_type == "get":
-            endpoint = f"{graphdatabase_hostname}:{graphdatabase_port}/repositories/{graphdatabase_repository}"
-        elif request_type == "post":
-            endpoint = f"{graphdatabase_hostname}:{graphdatabase_port}/repositories/{graphdatabase_repository}/statements"
-        else:
-            raise ValueError("Invalid request type. Use 'get' or 'post'.")
-    elif graphdatabase_type == "OXIGRAPH":
-        # Construct endpoint URL properly
-        if graphdatabase_hostname.startswith("http://") or graphdatabase_hostname.startswith("https://"):
-            base_url = graphdatabase_hostname
-        elif contains_ip(graphdatabase_hostname):
-            base_url = f"http://{graphdatabase_hostname}:{graphdatabase_port}"
-        else:
-            # Docker service name or hostname - construct full URL
-            base_url = f"http://{graphdatabase_hostname}:{graphdatabase_port}"
-        
-        if request_type == "get":
-            endpoint = f"{base_url}/query"
-        elif request_type == "post":
-            endpoint = f"{base_url}/update"
-        else:
-            raise ValueError("Invalid request type. Use 'get' or 'post'.")
-    elif graphdatabase_type == "BLAZEGRAPH":
-        if "bigdata/sparql" in graphdatabase_hostname:
-            endpoint = graphdatabase_hostname
-        elif "bigdata/" in graphdatabase_hostname or "bigdata" in graphdatabase_hostname:
-            hostname = (
-                graphdatabase_hostname[:-1]
-                if "bigdata/" in graphdatabase_hostname
-                else graphdatabase_hostname
-            )
-            endpoint = f"{hostname}/sparql"
-        else:
-            raise ValueError("Invalid Blazegraph hostname configuration.")
-    else:
-        raise ValueError("Unsupported database type.")
-    
-    _ENDPOINT_CACHE[cache_key] = endpoint
-    return endpoint
 
-def _connectionmanager(request_type="get"):
-    """
-    Connects to a graph database using the provided connection details.
-    Optimized to use cached environment variables and endpoint configuration.
+async def sparql_update_response(update: str, timeout: float = 60.0) -> httpx.Response:
+    """Run a SPARQL Update."""
+    return await storage_api.update_response(update, timeout)
 
-    Parameters:
-    - request_type (str): The type of request ('get' or 'post').
 
-    Returns:
-    - SPARQLWrapper: An instance of SPARQLWrapper configured for the specified request type.
-    """
-    env = _get_cached_env()
-    graphdatabase_username = env["GRAPHDATABASE_USERNAME"]
-    graphdatabase_password = env["GRAPHDATABASE_PASSWORD"]
-    graphdatabase_hostname = env["GRAPHDATABASE_HOSTNAME"]
-    graphdatabase_type = env["GRAPHDATABASE_TYPE"]
+async def graph_store_post_response(graph_iri: str, payload: bytes, content_type: str = "text/turtle",
+                                    timeout: float = 60.0) -> httpx.Response:
+    """Add triples to a named graph (merges into the graph)."""
+    return await storage_api.graph_post_response(graph_iri, payload, content_type, timeout)
 
-    if not (
-        graphdatabase_username
-        and graphdatabase_password
-        and graphdatabase_hostname
-        and graphdatabase_type
-    ):
-        raise ValueNotSetException()
 
-    endpoint = _get_endpoint(request_type)
+def graph_store_endpoint() -> str:
+    """Where uploaded files go, for the job record."""
+    return storage_api.graph_endpoint()
 
-    try:
-        sparql = SPARQLWrapper(endpoint)
-        # Only use authentication if credentials are provided and we're going through nginx
-        # Direct access to oxigraph (without nginx) doesn't require authentication
-        if graphdatabase_username and graphdatabase_password:
-            # Check if we're using nginx (oxigraph-nginx) or direct access (oxigraph)
-            if "oxigraph-nginx" in endpoint or "nginx" in graphdatabase_hostname.lower():
-                sparql.setHTTPAuth(BASIC)
-                sparql.setCredentials(graphdatabase_username, graphdatabase_password)
-        return sparql
-    except Exception as e:
-        raise ConnectionError(f"Failed to connect to the graph database: {str(e)}")
+
+async def upload_to_graph(graph: str, payload: bytes, content_type: str, timeout: float = 600.0) -> httpx.Response:
+    """Ingest: add one file's triples to a named graph."""
+    return await storage_api.graph_post_response(graph, payload, content_type, timeout)
 
 
 def test_connection():
-    """
-        Check if the SPARQL response indicates a successful connection.
-
-        Args:
-            response (dict): The JSON response from the SPARQL query.
-
-        Returns:
-            bool: True if the response indicates a successful connection, False otherwise.
-        """
-    connectionmanager = _connectionmanager()
-    connectionmanager.setQuery("SELECT ?s ?p ?o WHERE {?s ?p ?o} LIMIT 1")
-    connectionmanager.setReturnFormat(JSON)
-    try:
-        response = connectionmanager.query().convert()
-        return isinstance(response, dict) and "head" in response and "results" in response and "bindings" in response["results"]
-
-    except Exception as e:
-        logger.error(f"Connection test failed: {e}", exc_info=True)
-        return False
+    """True if the Storage API and the database behind it answer."""
+    return storage_api.healthy()
 
 
 def insert_data_gdb(turtle_data):
-    if test_connection():
-        try:
-            sparql = _connectionmanager("post")
-            sparql.setMethod(POST)
-            sparql_query = (
-                """
-                    INSERT DATA {
-                    %s
-                    }
-                    """
-                % turtle_data
-            )
-            sparql.setQuery(sparql_query)
-            response = sparql.query()
-            # QueryResult object - convert to string for logging if needed
-            # For INSERT operations, response is typically empty or contains status info
-            logger.debug("Graph DB insert operation completed")
-            return {
-                "status": "success",
-                "message": "Data inserted to graph database successfully",
-            }
-        except Exception as e:
-            return {"status": "fail", "message": {str(e)}}
-    else:
-        return "Not connected! or Connection error"
+    """INSERT DATA through the Storage API: one transaction, logged and replayable."""
+    try:
+        storage_api.update("INSERT DATA {\n%s\n}" % turtle_data)
+        return {
+            "status": "success",
+            "message": "Data inserted to graph database successfully",
+        }
+    except storage_api.StorageApiError as e:
+        logger.error(f"Graph database insert failed: {e}")
+        return {"status": "fail", "message": {str(e)}}
 
 
 async def insert_data_gdb_async(turtle_data):
@@ -197,7 +92,6 @@ async def insert_data_gdb_async(turtle_data):
     This prevents blocking the event loop during long-running database operations.
     """
     loop = asyncio.get_event_loop()
-    # Run the blocking operation in a thread pool executor
     result = await loop.run_in_executor(None, insert_data_gdb, turtle_data)
     return result
 
@@ -207,16 +101,10 @@ def fetch_data_gdb(sparql_query):
     Synchronous function to fetch data from graph database.
     Note: This is a blocking operation. Use fetch_data_gdb_async for async contexts.
     """
-    sparql = _connectionmanager("get")
-    # Set SPARQL query parameters
-    sparql.setMethod(GET)
-    sparql.setQuery(sparql_query)
-    sparql.setReturnFormat(JSON)
     try:
-        result = sparql.query().convert()
-        return {"status": "success", "message": result}
-    except Exception as e:
-        logger.error(f"SPARQL query failed: {e}", exc_info=True)
+        return {"status": "success", "message": storage_api.query(sparql_query)}
+    except storage_api.StorageApiError as e:
+        logger.error(f"SPARQL query failed: {e}")
         return {"status": "fail", "message": str(e)}
 
 
@@ -226,7 +114,6 @@ async def fetch_data_gdb_async(sparql_query):
     This prevents blocking the event loop during SPARQL queries.
     """
     loop = asyncio.get_event_loop()
-    # Run the blocking operation in a thread pool executor
     result = await loop.run_in_executor(None, fetch_data_gdb, sparql_query)
     return result
 
@@ -322,7 +209,7 @@ def initialize_metadata_graph():
     
     metadata_graph_uri = "https://brainkb.org/metadata/named-graph"
     
-    # Wait a bit for Oxigraph to be ready (if it's starting up)
+    # Wait a bit for the Storage API to be ready (if it's starting up)
     max_retries = 5
     retry_delay = 2
     
@@ -384,7 +271,7 @@ def initialize_metadata_graph():
             # Serialize to N-Triples format (s p o .)
             init_nt = init_graph.serialize(format='nt')
             
-            # Create SPARQL INSERT DATA query with GRAPH clause for Oxigraph
+            # Create SPARQL INSERT DATA query with GRAPH clause
             # Format: INSERT DATA { GRAPH <uri> { triples } }
             insert_query = f"""
             INSERT DATA {{
@@ -394,11 +281,7 @@ def initialize_metadata_graph():
             }}
             """
             
-            # Execute the insert query directly
-            sparql = _connectionmanager("post")
-            sparql.setMethod(POST)
-            sparql.setQuery(insert_query)
-            response = sparql.query()
+            storage_api.update(insert_query)
             logger.debug("Metadata graph insert operation completed")
             
             # Verify the graph was created

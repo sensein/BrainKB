@@ -17,7 +17,7 @@
 # @Software: PyCharm
 
 """
-Native PROV-O provenance tracking in Oxigraph.
+Native PROV-O provenance tracking in the graph database.
 
 BrainKB stores knowledge in a triplestore, so provenance is tracked as W3C
 PROV-O triples written to a dedicated provenance named graph and queried with
@@ -38,11 +38,11 @@ import logging
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
-import httpx
 from rdflib import Graph, Literal, Namespace, URIRef, RDF, RDFS, XSD, DCTERMS
 
-from core.shared import get_oxigraph_endpoint, get_oxigraph_auth
-from core.graph_database_connection_manager import _get_endpoint
+from core.graph_database_connection_manager import (
+    graph_store_post_response, sparql_query_response, sparql_update_response,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -294,7 +294,7 @@ def build_space_rename_provenance(
 
 async def write_provenance(graph: Graph) -> bool:
     """
-    Append PROV-O triples to the provenance named graph via Oxigraph's Graph
+    Append PROV-O triples to the provenance named graph via the graph database's Graph
     Store HTTP protocol (POST merges into the graph). Best-effort: returns True
     on success, False on failure (never raises).
     """
@@ -302,16 +302,7 @@ async def write_provenance(graph: Graph) -> bool:
         return True
     try:
         payload = graph.serialize(format="turtle")
-        endpoint = get_oxigraph_endpoint()  # .../store
-        url = f"{endpoint}?graph={quote(PROVENANCE_GRAPH, safe='')}"
-        auth = get_oxigraph_auth()
-        async with httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=15.0)) as client:
-            resp = await client.post(
-                url,
-                content=payload.encode("utf-8"),
-                headers={"Content-Type": "text/turtle"},
-                auth=auth,
-            )
+        resp = await graph_store_post_response(PROVENANCE_GRAPH, payload.encode("utf-8"), "text/turtle", timeout=60.0)
         if resp.status_code in (200, 201, 204):
             return True
         logger.warning(
@@ -332,10 +323,7 @@ async def merge_delta_into_target(delta_graph: str, target_graph: str) -> bool:
     """
     try:
         update = f"ADD SILENT <{delta_graph}> TO <{target_graph}>"
-        endpoint = _get_endpoint("post")  # .../update for OXIGRAPH
-        auth = get_oxigraph_auth()
-        async with httpx.AsyncClient(timeout=httpx.Timeout(600.0, connect=15.0)) as client:
-            resp = await client.post(endpoint, data={"update": update}, auth=auth)
+        resp = await sparql_update_response(update, timeout=600.0)
         if resp.status_code in (200, 204):
             return True
         logger.warning(
@@ -352,15 +340,7 @@ async def count_graph_triples(graph_iri: str) -> Optional[int]:
     """Count triples in a named graph. Returns None on error."""
     try:
         query = f"SELECT (COUNT(*) AS ?n) WHERE {{ GRAPH <{graph_iri}> {{ ?s ?p ?o }} }}"
-        endpoint = _get_endpoint("get")  # .../query for OXIGRAPH
-        auth = get_oxigraph_auth()
-        async with httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=10.0)) as client:
-            resp = await client.post(
-                endpoint,
-                data={"query": query},
-                headers={"Accept": "application/sparql-results+json"},
-                auth=auth,
-            )
+        resp = await sparql_query_response(query, accept="application/sparql-results+json", timeout=30.0)
         if resp.status_code != 200:
             return None
         bindings = resp.json().get("results", {}).get("bindings", [])
@@ -372,24 +352,16 @@ async def count_graph_triples(graph_iri: str) -> Optional[int]:
 
 async def query_provenance_jsonld(construct_query: str) -> Optional[str]:
     """
-    Execute a SPARQL CONSTRUCT against Oxigraph and return JSON-LD text.
+    Execute a SPARQL CONSTRUCT against the graph database and return JSON-LD text.
     Returns None on error.
 
-    Oxigraph does not serialize CONSTRUCT results as JSON-LD (it offers
+    the graph database does not serialize CONSTRUCT results as JSON-LD (it offers
     Turtle / N-Triples / N-Quads / RDF-XML), so we request Turtle and convert to
     JSON-LD locally with rdflib. This keeps the JSON-LD API contract independent
     of the triplestore's supported output formats.
     """
     try:
-        endpoint = _get_endpoint("get")  # .../query for OXIGRAPH
-        auth = get_oxigraph_auth()
-        async with httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=10.0)) as client:
-            resp = await client.post(
-                endpoint,
-                data={"query": construct_query},
-                headers={"Accept": "text/turtle"},
-                auth=auth,
-            )
+        resp = await sparql_query_response(construct_query, accept="text/turtle", timeout=30.0)
         if resp.status_code != 200:
             logger.warning(
                 "[provenance] CONSTRUCT query failed (HTTP %s): %s",
@@ -447,15 +419,7 @@ def construct_delta_content(job_id: str) -> str:
 async def _fetch_construct_graph(construct_query: str) -> Optional[Graph]:
     """Run a CONSTRUCT and return the result parsed into an rdflib Graph."""
     try:
-        endpoint = _get_endpoint("get")
-        auth = get_oxigraph_auth()
-        async with httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=10.0)) as client:
-            resp = await client.post(
-                endpoint,
-                data={"query": construct_query},
-                headers={"Accept": "text/turtle"},
-                auth=auth,
-            )
+        resp = await sparql_query_response(construct_query, accept="text/turtle", timeout=60.0)
         if resp.status_code != 200:
             logger.warning(
                 "[provenance] CONSTRUCT fetch failed (HTTP %s): %s",
@@ -493,15 +457,7 @@ async def delta_history_for_graph(named_graph_iri: str) -> Optional[List[Dict[st
     ORDER BY DESC(?time)
     """
     try:
-        endpoint = _get_endpoint("get")
-        auth = get_oxigraph_auth()
-        async with httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=10.0)) as client:
-            resp = await client.post(
-                endpoint,
-                data={"query": query},
-                headers={"Accept": "application/sparql-results+json"},
-                auth=auth,
-            )
+        resp = await sparql_query_response(query, accept="application/sparql-results+json", timeout=30.0)
         if resp.status_code != 200:
             return None
         out = []
