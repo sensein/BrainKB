@@ -239,6 +239,26 @@ async def hidden_graphs_for(member: Optional[str]) -> set:
         return {r["named_graph_iri"] for r in rows}
 
 
+REGISTRY_GRAPH = "https://brainkb.org/metadata/named-graph"
+
+
+async def readable_graphs_for(member: Optional[str]) -> List[str]:
+    """The named graphs the caller may query: every registered graph except those of a
+    PRIVATE space the caller is not a member of (the same rule as the graph listing).
+    Graphs that are not registered, such as the metadata and provenance graphs, are not
+    included. Raises RuntimeError if the registry cannot be read: without it there is no
+    safe list."""
+    from core.graph_database_connection_manager import fetch_data_gdb_async
+    response = await fetch_data_gdb_async(
+        f"SELECT DISTINCT ?graph WHERE {{ GRAPH <{REGISTRY_GRAPH}> {{ "
+        f"?graph <http://purl.org/dc/terms/description> ?d }} }}")
+    if not isinstance(response, dict) or response.get("status") != "success":
+        raise RuntimeError("the graph registry could not be read")
+    registered = [b["graph"]["value"] for b in response["message"]["results"]["bindings"]]
+    hidden = await hidden_graphs_for(member)
+    return sorted(g for g in registered if g not in hidden)
+
+
 _ANCESTRY_ROLE_SQL = """
     WITH RECURSIVE up(space_id, depth) AS (
         SELECT $1::text, 0

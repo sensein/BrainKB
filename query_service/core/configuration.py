@@ -88,6 +88,8 @@ def load_environment(env_name="production"):
         # The graph database: QLever, reached through the BrainKB Storage API (core/storage_api.py)
         "STORAGE_API_URL": os.getenv("STORAGE_API_URL"),
         "STORAGE_API_TOKEN": os.getenv("STORAGE_API_TOKEN"),
+        "STORAGE_API_USER_TOKEN": os.getenv("STORAGE_API_USER_TOKEN"),
+        "STORAGE_API_ANALYST_TOKEN": os.getenv("STORAGE_API_ANALYST_TOKEN"),
         "STORAGE_API_TIMEOUT": os.getenv("STORAGE_API_TIMEOUT", "300"),
         # Data release
         "RAPID_RELEASE_FILE": os.getenv("RAPID_RELEASE_FILE"),

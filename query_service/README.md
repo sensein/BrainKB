@@ -33,7 +33,7 @@ Scope policy (same for either scheme):
 
 - **GET (reads)** → `read`
 - **Mutations** (ingest, register/attach graph, recover, create/modify space) → `write`
-- **Arbitrary SPARQL** (`/query/sparql/`) → `admin`
+- **SPARQL** (`/query/sparql/`) → anyone signed in, on the graphs they may read (public graphs and their private spaces); `admin` on every graph
 - **Public-space reads** → no token required (anonymous), see Spaces below
 - `/login` (and deprecated alias `/token`) → public
 
@@ -63,7 +63,7 @@ Two independent layers apply to every mutating call:
 | `ingest` | Ingest data into a graph — **also** needs per-space write (owner/editor membership **or** a space write access rule; see below) |
 | `recover` | Recover stuck/errored ingest jobs |
 | `read_private` | Read non-public content you're a member of |
-| `sparql_admin` | Run arbitrary SPARQL (`/query/sparql/`) |
+| `sparql_admin` | Run SPARQL on every graph (`/query/sparql/`) |
 | `sparql_federated` | Use `SERVICE` in a query: join BrainKB data with an approved outside SPARQL endpoint |
 | `grant` | Grant/revoke capabilities to other users |
 
@@ -170,7 +170,7 @@ role); there is **no self-registration** (`/api/register` → 405).
 ### Query
 - `GET /query/registered-named-graphs` — registry/catalog of graphs (visibility-filtered)
 - `GET /query/taxonomy` — taxonomy view
-- `GET /query/sparql/` — arbitrary SPARQL (**admin**)
+- `GET /query/sparql/` — SPARQL on the graphs you may read (**admin**: every graph)
 
 ### Ingestion & jobs
 - `POST /insert/raw/knowledge-graph-triples` — ingest raw triples (background job)

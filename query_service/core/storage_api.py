@@ -7,7 +7,12 @@ graphs.
 
 Settings:
   STORAGE_API_URL      address of the Storage API, e.g. http://storage-api:8080
-  STORAGE_API_TOKEN    a Storage API token (qlv_...) for this service
+  STORAGE_API_TOKEN    a Storage API token (qlv_...) with the admin scope, for this service's own
+                       work: the graph registry, spaces, provenance, ingest, and queries by admins
+  STORAGE_API_USER_TOKEN     a token with only the read scope, for queries by other users. Such a
+                             query must name the graphs it may read, so it cannot reach other graphs.
+  STORAGE_API_ANALYST_TOKEN  a token with the read and analyst scopes, for users who may run
+                             federated queries (SERVICE)
   STORAGE_API_TIMEOUT  seconds to wait for an answer (default 300)
 """
 import logging
@@ -36,8 +41,24 @@ def _settings() -> tuple:
     return url, token, float(env.get("STORAGE_API_TIMEOUT") or 300)
 
 
-def _post(path: str, body: Dict[str, Any], client: Optional[httpx.Client] = None) -> Any:
-    url, token, timeout = _settings()
+USER, ANALYST = "user", "analyst"
+_TOKEN_SETTINGS = {USER: "STORAGE_API_USER_TOKEN", ANALYST: "STORAGE_API_ANALYST_TOKEN"}
+
+
+def token_for(kind: str) -> str:
+    """The token for queries by non-admin users. Never falls back to the service's admin token:
+    a missing setting is an error, so a user query can never run with admin rights."""
+    name = _TOKEN_SETTINGS[kind]
+    token = load_environment().get(name) or ""
+    if not token:
+        raise StorageApiError(0, f"{name} is not set")
+    return token
+
+
+def _post(path: str, body: Dict[str, Any], client: Optional[httpx.Client] = None,
+          token: Optional[str] = None) -> Any:
+    url, service_token, timeout = _settings()
+    token = token or service_token
     headers = {"Authorization": f"Bearer {token}", "Accept": "application/sparql-results+json"}
     try:
         if client is not None:
@@ -65,13 +86,20 @@ def _error(r: httpx.Response) -> StorageApiError:
     return StorageApiError(r.status_code, f"{code}: {message}" if code else message, code)
 
 
-def query(sparql: str, graphs: Optional[List[str]] = None, client: Optional[httpx.Client] = None) -> Dict[str, Any]:
+def query(sparql: str, graphs: Optional[List[str]] = None, client: Optional[httpx.Client] = None,
+          token: Optional[str] = None) -> Dict[str, Any]:
     """Run a query; the SPARQL JSON result. `graphs` limits it to those graphs (required for a
-    token without the admin scope)."""
+    token without the admin scope). `token` replaces the service token (see token_for)."""
     body: Dict[str, Any] = {"query": sparql}
     if graphs is not None:
         body["graphs"] = graphs
-    return _post("/query", body, client)
+    return _post("/query", body, client, token)
+
+
+def query_as_user(sparql: str, graphs: List[str], federated: bool = False,
+                  client: Optional[httpx.Client] = None) -> Dict[str, Any]:
+    """A user's own query: limited to `graphs`, with a token that has no admin rights."""
+    return query(sparql, list(graphs), client, token_for(ANALYST if federated else USER))
 
 
 def update(sparql: str, client: Optional[httpx.Client] = None) -> Dict[str, Any]:

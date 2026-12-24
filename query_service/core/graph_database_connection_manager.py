@@ -26,7 +26,7 @@ from rdflib import Graph, URIRef, Literal, RDF, XSD
 import logging
 import sys
 import concurrent.futures
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any
 import asyncio
 
 import httpx
@@ -106,6 +106,21 @@ def fetch_data_gdb(sparql_query):
     except storage_api.StorageApiError as e:
         logger.error(f"SPARQL query failed: {e}")
         return {"status": "fail", "message": str(e)}
+
+
+def fetch_user_query(sparql_query, graphs, federated=False):
+    """A user's own SPARQL: it reads only `graphs`, and runs with a token without admin rights
+    (with the analyst scope when `federated`). Same result shape as fetch_data_gdb."""
+    try:
+        return {"status": "success", "message": storage_api.query_as_user(sparql_query, graphs, federated)}
+    except storage_api.StorageApiError as e:
+        logger.error(f"User SPARQL query failed: {e}")
+        return {"status": "fail", "message": str(e), "code": e.code}
+
+
+async def fetch_user_query_async(sparql_query, graphs, federated=False):
+    loop = asyncio.get_event_loop()
+    return await loop.run_in_executor(None, fetch_user_query, sparql_query, graphs, federated)
 
 
 async def fetch_data_gdb_async(sparql_query):

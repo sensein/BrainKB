@@ -51,7 +51,7 @@ capabilities of each.
 | `ingest` | write roles, admins | ingest into a graph (also needs space owner/editor) |
 | `recover` | write roles, admins | recover stuck/errored jobs |
 | `read_private` | any role | read non-public content you're a member of |
-| `sparql_admin` | admins only | run arbitrary SPARQL |
+| `sparql_admin` | admins only | run SPARQL on every graph |
 | `sparql_federated` | Analyst, admins (or delegated) | use `SERVICE` in a query: join BrainKB data with an approved outside endpoint |
 | `grant` | admins only | grant/revoke delegatable capabilities |
 
@@ -73,7 +73,8 @@ membership** (resource).
 | Manage space (members/visibility/graphs) | owner, or `manage_team_space`/admin | space ownership |
 | Ingest (`/insert/*`) | `ingest` | space owner/editor of the target graph |
 | Recover jobs | `recover` | own jobs |
-| Arbitrary SPARQL (`/query/sparql/`) | `sparql_admin` | — |
+| SPARQL (`/query/sparql/`) on every graph | `sparql_admin` | — |
+| SPARQL (`/query/sparql/`) on the graphs you may read: public graphs and your private spaces | any signed-in user | — |
 | A query that uses `SERVICE` | `sparql_federated` | the endpoint must be on the graph database's allowed list |
 | Read space / data | `read_private` for private; public = anyone (anon) | membership for private |
 
