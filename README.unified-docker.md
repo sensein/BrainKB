@@ -13,6 +13,7 @@ This Dockerfile deploys the following BrainKB backend services:
 - **usermanagement_service** (FastAPI) - Port 8004
 
 **Services NOT included in this unified deployment (deploy separately):**
+- **PostgreSQL and pgAdmin** - run next to QLever, from sensein/qlever_database; set `DB_HOST` and `JWT_POSTGRES_DATABASE_HOST_URL` to that server
 - **Graph database** - QLever, reached through the BrainKB Storage API (deployed separately)
 - **chat_service** - Deploy separately using `chat_service/docker-compose-prod.yml` or `chat_service/docker-compose-dev.yml`.
 
@@ -52,8 +53,6 @@ nano .env  # or use your preferred editor
 This will automatically:
 - ✅ Detect GPU availability and set up Ollama (CPU or GPU mode)
 - ✅ Load the Ollama model specified in `OLLAMA_MODEL` from `.env`
-- ✅ Auto-generate pgAdmin servers.json
-- ✅ Start PostgreSQL database
 - ✅ Build and start the unified BrainKB container
 - ✅ Set up networking and volumes
 - ✅ Configure all environment variables
@@ -83,8 +82,6 @@ The `start_services.sh` script provides flexible service management:
 ```bash
 # Start/stop specific containers
 ./start_services.sh brainkb-unified up
-./start_services.sh postgres down
-./start_services.sh pgadmin restart
 ```
 
 #### Control Individual Microservices (inside brainkb-unified)
@@ -146,28 +143,6 @@ The `start_services.sh` script provides flexible service management:
 ./start_services.sh brainkb-unified down
 ```
 
-### 5. Access pgAdmin
-
-pgAdmin is included by default and will start automatically.
-
-Access pgAdmin at `http://localhost:5051` (default port, configurable via `PGADMIN_PORT` in `.env`)
-
-**Default credentials:**
-- Email: `admin@brainkb.org` (set via `PGADMIN_DEFAULT_EMAIL` in `.env`)
-- Password: `admin` (set via `PGADMIN_DEFAULT_PASSWORD` in `.env`)
-
-**Automatic PostgreSQL Server Registration:**
-The PostgreSQL server is automatically configured when pgAdmin starts! After logging in, you should see **"BrainKB PostgreSQL"** (or your `PGADMIN_SERVER_NAME` value) in the left panel under "Servers". Simply click on it to connect.
-
-The connection uses:
-- Host: `postgres` (Docker service name)
-- Port: `5432`
-- Database: Your `JWT_POSTGRES_DATABASE_NAME` value (default: `brainkb`)
-- Username: Your `JWT_POSTGRES_DATABASE_USER` value (default: `postgres`)
-- Password: Automatically configured from `JWT_POSTGRES_DATABASE_PASSWORD` in your `.env` file
-
-See [PGADMIN_SETUP.md](PGADMIN_SETUP.md) for more details.
-
 ## Manual Docker Build and Run
 
 ### Building the Image
@@ -228,18 +203,16 @@ Services are accessible directly on their respective ports:
 - **Query Service**: `http://localhost:8010/`
 - **ML Service**: `http://localhost:8007/`
 - **User Management Service**: `http://localhost:8004/`
-- **pgAdmin**: `http://localhost:5051/`
 - **Ollama**: `http://localhost:11434/` (if started separately)
 
 **Note:** 
 - UI should be deployed separately and configured to point to these backend endpoints
 - All services are accessible directly on their configured ports
-- pgAdmin starts automatically with the deployment
 - Ollama is set up automatically by `start_services.sh` (GPU/CPU auto-detected)
 
 ### Data Persistence
 
-Graph data is kept by the Storage API and QLever, not by this deployment. PostgreSQL data is in the `postgres_data` volume.
+Graph data is kept by the Storage API and QLever, not by this deployment. PostgreSQL data is on the database server as well.
 
 ### Viewing Logs
 
@@ -363,18 +336,18 @@ docker exec brainkb-unified cat /var/log/supervisor/supervisord.log
 
 2. **Test database connection:**
    ```bash
-   docker exec brainkb-unified psql -h postgres -U postgres -d brainkb
+   docker exec brainkb-unified psql -h "$DB_HOST" -U brainkb -d brainkb
    # Enter password when prompted
    ```
 
 3. **Check database logs:**
    ```bash
-   docker logs brainkb-postgres
+   docker logs <postgres container on the database server>
    ```
 
 4. **Verify services can reach postgres:**
    ```bash
-   docker exec brainkb-unified ping -c 3 postgres
+   docker exec brainkb-unified ping -c 3 "$DB_HOST"
    ```
 
 ### API Token Manager login issues
@@ -432,7 +405,7 @@ See [TROUBLESHOOTING_API_TOKEN_MANAGER.md](TROUBLESHOOTING_API_TOKEN_MANAGER.md)
 
 3. **Verify database connection:**
    - Check that `DB_PASSWORD` matches `JWT_POSTGRES_DATABASE_PASSWORD` in `.env`
-   - Check that `JWT_POSTGRES_DATABASE_HOST_URL=postgres` (Docker service name)
+   - Check that `JWT_POSTGRES_DATABASE_HOST_URL` is the address of the PostgreSQL server
 
 4. **Test query service directly:**
    ```bash
@@ -493,42 +466,17 @@ docker exec brainkb-unified supervisorctl status
    # Should show services listening on 0.0.0.0:PORT
    ```
 
-### pgAdmin not accessible
-
-pgAdmin should start automatically. If it's not accessible:
-
-1. **Check if pgAdmin container is running:**
-   ```bash
-   docker-compose -f docker-compose.unified.yml ps
-   ```
-
-2. **Check pgAdmin logs:**
-   ```bash
-   docker logs brainkb-pgadmin
-   ```
-
-3. **Verify port is not in use:**
-   ```bash
-   # Check if port 5051 is already in use
-   lsof -i :5051
-   ```
-
-4. **Access at:** `http://localhost:5051` (or your `PGADMIN_PORT` value)
-
 ## Docker Compose Configuration
 
 The `docker-compose.unified.yml` file includes:
 
 ### Services
 
-1. **postgres**: PostgreSQL database for APItokenmanager and JWT services
-2. **brainkb-unified**: Main container with all BrainKB services (API Token Manager, Query Service, ML Service, User Management Service)
-3. **pgadmin**: PostgreSQL Admin Interface (starts automatically)
+1. **brainkb-unified**: Main container with all BrainKB services (API Token Manager, Query Service, ML Service, User Management Service)
 
 ### Volumes
 
-- `postgres_data`: Persistent storage for PostgreSQL
-- `pgadmin_data`: Persistent storage for pgAdmin (if enabled)
+None. PostgreSQL runs next to QLever, from [sensein/qlever_database](https://github.com/sensein/qlever_database), where it is backed up. pgAdmin is there too.
 
 ### Networks
 
@@ -544,7 +492,7 @@ All environment variables are loaded from the `.env` file in the project root. T
 - **Django**: `DJANGO_SUPERUSER_USERNAME`, `DJANGO_SUPERUSER_PASSWORD`, `BRAINYPEDIA_APITOKEN_MANAGER_SECRET_KEY`
 - **JWT**: `*_SERVICE_JWT_SECRET_KEY` (service-specific keys), `JWT_POSTGRES_*` (all JWT-related variables)
 - **Graph database**: `STORAGE_API_URL`, `STORAGE_API_TOKEN`, `STORAGE_API_USER_TOKEN`, `STORAGE_API_ANALYST_TOKEN`
-- **Ports**: `API_TOKEN_PORT`, `QUERY_SERVICE_PORT`, `ML_SERVICE_PORT`, `USERMANAGEMENT_SERVICE_PORT`, `PGADMIN_PORT`
+- **Ports**: `API_TOKEN_PORT`, `QUERY_SERVICE_PORT`, `ML_SERVICE_PORT`, `USERMANAGEMENT_SERVICE_PORT`
 - **User Management OAuth**: `USERMANAGEMENT_SERVICE_JWT_SECRET_KEY`, `USERMANAGEMENT_PUBLIC_BASE_URL`, `USERMANAGEMENT_FRONTEND_CALLBACK_URL`, `USERMANAGEMENT_OAUTH_TOKEN_ENC_KEY`, `USERMANAGEMENT_BOOTSTRAP_SUPERADMIN_EMAILS` (comma-separated), `USERMANAGEMENT_WEB_SESSION_TTL_MIN` / `USERMANAGEMENT_WEB_REFRESH_TTL_MIN` (web access/refresh token TTLs), `USERMANAGEMENT_CLI_RETURN_URLS` (where an MCP sign-in may return with its one-time code; default: main and sandbox MCP `/oauth/callback`), `GITHUB_CLIENT_ID/SECRET`, `ORCID_CLIENT_ID/SECRET`, `GLOBUS_CLIENT_ID/SECRET`
 - **Ollama**: `OLLAMA_MODEL`, `OLLAMA_PORT`, `OLLAMA_API_ENDPOINT`
 - **ML Service**: `MONGO_DB_URL`, `WEAVIATE_*`, etc.
@@ -555,7 +503,6 @@ See `env.template` for the complete list of all available environment variables 
 
 ### Health Checks
 
-- PostgreSQL has a health check to ensure it's ready before starting the unified container
 - The unified container has a health check on the API Token Manager endpoint
 
 ### Scaling

@@ -32,7 +32,7 @@ nano .env  # or use your preferred editor
 
 #### 2. Start Services
 
-**Recommended: Use the wrapper script (includes Ollama setup + pgAdmin config):**
+**Recommended: Use the wrapper script (includes Ollama setup):**
 ```bash
 chmod +x start_services.sh
 ./start_services.sh
@@ -75,7 +75,7 @@ Once started, services are accessible at:
     optional API keys (OpenRouter, NCBI, Semantic Scholar, CORE).
   - `format=pdf` export renders a review's Markdown to PDF (pandoc + Typst).
 - **Graph database**: QLever, reached through the BrainKB Storage API (deployed separately; set `STORAGE_API_URL` and the tokens in `.env`)
-- **pgAdmin**: `http://localhost:5051/`
+- **PostgreSQL and pgAdmin**: run next to QLever, from sensein/qlever_database
 - **User management service (FastAPI)**: `http://localhost:8004`
   - Canonical **identity** service: user profiles, roles/RBAC, and OAuth sign-in
     (Globus / ORCID / GitHub). One canonical user; the credential row is linked to

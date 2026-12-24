@@ -5,7 +5,7 @@
 #   ./start_services.sh                          # Start all services: docker compose -f docker-compose.unified.yml up -d
 #   ./start_services.sh down                     # Stop all services: docker compose -f docker-compose.unified.yml down
 #   ./start_services.sh logs -f                  # View logs: docker compose -f docker-compose.unified.yml logs -f
-#   ./start_services.sh <service> up             # Start a specific service (e.g., brainkb-unified, postgres)
+#   ./start_services.sh <service> up             # Start a specific service (e.g., brainkb-unified)
 #   ./start_services.sh <service> down            # Stop a specific service
 #   ./start_services.sh <service> restart         # Restart a specific service
 #   ./start_services.sh ollama up                 # Start Ollama (handled separately)
@@ -19,14 +19,13 @@
 #   ./start_services.sh query-service logs        # View logs of query service
 #
 # Available services:
-#   - postgres, brainkb-unified, pgadmin, ollama
+#   - brainkb-unified, ollama
 #   - query-service, ml-service, api-token-manager (microservices inside brainkb-unified)
 #
 # Features:
 #   - Automatically detects GPU availability and uses GPU acceleration if available
 #   - Sets up Ollama container (CPU or GPU mode) before starting services
 #   - Loads the Ollama model specified in .env (OLLAMA_MODEL variable)
-#   - Auto-generates pgAdmin servers.json via .docker-compose-hook.sh
 #   - Supports individual service control
 #
 # Ollama Configuration:
@@ -47,14 +46,6 @@ cd "$SCRIPT_DIR"
 # This ensures the hook script has access to the correct environment variables
 if [ -f ".env" ]; then
     export $(grep -v '^#' .env | xargs)
-fi
-
-# Source the hook script if it exists (try both naming conventions)
-# Hook script runs AFTER .env is loaded so it can use the correct values
-if [ -f "docker-compose-hook.sh" ]; then
-    source docker-compose-hook.sh
-elif [ -f ".docker-compose-hook.sh" ]; then
-    source .docker-compose-hook.sh
 fi
 
 # Function to handle Ollama operations
@@ -189,7 +180,7 @@ fi
 
 # Check if first argument is a service name (not a docker-compose command)
 # Docker-compose commands: up, down, start, stop, restart, ps, logs, etc.
-# Service names: postgres, brainkb-unified, pgadmin, ollama
+# Service names: brainkb-unified, ollama
 DOCKER_COMPOSE_COMMANDS="up down start stop restart ps logs exec pull push build config create events kill pause port ps top unpause version"
 SERVICE_NAME=""
 COMMAND_ARGS=()
@@ -404,22 +395,6 @@ if [ -n "$SUPERVISOR_NAME" ]; then
     fi
     handle_microservice "$1" "$2"
     exit $?
-fi
-
-# Check if user is trying to remove volumes (dangerous operation)
-if [[ "$*" =~ "-v" ]] || [[ "$*" =~ "--volumes" ]]; then
-    echo "WARNING: You are about to remove volumes with -v or --volumes flag!"
-    echo "   This will DELETE all PostgreSQL data and pgAdmin data!"
-    echo ""
-    echo "   If you want to keep data, use: ./start_services.sh down"
-    echo "   If you really want to remove volumes, use: docker-compose -f docker-compose.unified.yml down -v"
-    echo ""
-    read -p "   Are you sure you want to continue? (yes/no): " confirm
-    if [ "$confirm" != "yes" ]; then
-        echo "   Aborted. Volumes were NOT removed."
-        exit 0
-    fi
-    echo "   Proceeding with volume removal..."
 fi
 
 # Check if first argument looks like a service name (not a docker-compose command)

@@ -1,27 +1,7 @@
 services:
   # PostgreSQL Database for APItokenmanager and JWT services
-  postgres:
-    image: postgres:15
-    container_name: brainkb-postgres
-    environment:
-      POSTGRES_USER: ${JWT_POSTGRES_DATABASE_USER:-postgres}
-      POSTGRES_PASSWORD: ${JWT_POSTGRES_DATABASE_PASSWORD:-postgres}
-      POSTGRES_DB: ${JWT_POSTGRES_DATABASE_NAME:-brainkb}
-    ports:
-      - "${JWT_POSTGRES_DATABASE_PORT:-5432}:5432"
-    volumes:
-      - postgres_data:/var/lib/postgresql/data
-    networks:
-      - brainkb-network
-    restart: unless-stopped
-    command: postgres -c max_connections=200 -c shared_buffers=256MB
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${JWT_POSTGRES_DATABASE_USER:-postgres}"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-
-  # Unified BrainKB Services Container
+  # PostgreSQL runs next to QLever (sensein/qlever_database), not here. See DB_HOST and
+  # JWT_POSTGRES_DATABASE_HOST_URL in .env.
   brainkb-unified:
     build:
       context: .
@@ -42,9 +22,6 @@ services:
       - ./secrets:/app/secrets
     networks:
       - brainkb-network
-    depends_on:
-      postgres:
-        condition: service_healthy
     restart: unless-stopped
     # Resource limits to utilize available CPUs
     deploy:
@@ -61,35 +38,6 @@ services:
       timeout: 10s
       retries: 3
       start_period: 60s
-
-  pgadmin:
-    image: dpage/pgadmin4:latest
-    container_name: brainkb-pgadmin
-    environment:
-      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_DEFAULT_EMAIL:-admin@brainkb.org}
-      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_DEFAULT_PASSWORD:-admin}
-      PGADMIN_SERVER_NAME: ${PGADMIN_SERVER_NAME:-BrainKB PostgreSQL}
-    ports:
-      - "${PGADMIN_PORT:-5051}:80"
-    volumes:
-      - pgadmin_data:/var/lib/pgadmin
-      - ./pgadmin-init/servers.json:/pgadmin4/servers.json:ro
-    networks:
-      - brainkb-network
-    depends_on:
-      postgres:
-        condition: service_healthy
-    restart: unless-stopped
-    # Note: PostgreSQL server is automatically configured on startup
-    # Note: You may see periodic "database postgres_admin does not exist" errors in PostgreSQL logs.
-    # These are harmless - they come from pgAdmin's internal health checks that don't use MaintenanceDB.
-    # pgAdmin correctly uses MaintenanceDB: "brainkb" from servers.json for actual operations.
-
-volumes:
-  postgres_data:
-    driver: local
-  pgadmin_data:
-    driver: local
 
 networks:
   brainkb-network:
