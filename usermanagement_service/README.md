@@ -193,6 +193,9 @@ USERMANAGEMENT_PUBLIC_BASE_URL=http://localhost:8004        # local
 - **Validator** - Check schema compliance
 - **Conflict Resolver** - Handle contradictions
 
+### Analysis
+- **Analyst** - Analyze the knowledge base; may run federated queries to approved outside endpoints
+
 ### Knowledge Management
 - **Knowledge Contributor** - Add domain knowledge
 - **Evidence Tracer** - Link supporting evidence
