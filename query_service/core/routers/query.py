@@ -24,6 +24,7 @@ from core.models.user import LoginUserIn
 from core.security import get_current_user, require_scopes
 from core.shared import taxonomy_postprocessing
 from core import rbac
+from core.federated import uses_service
 from fastapi import Depends
 from pydantic import BaseModel, root_validator
 from typing import List
@@ -119,6 +120,12 @@ async def sparql_query(
         email = None
     if not await rbac.has_capability(email, rbac.SPARQL_ADMIN):
         raise HTTPException(status_code=403, detail="Arbitrary SPARQL requires an Admin/SuperAdmin role.")
+    # A federated query (SERVICE) sends BrainKB data to another server, so it needs
+    # its own capability: the Analyst role, an admin, or a grant. Checked here so it
+    # keeps holding when this route is opened beyond admins.
+    if uses_service(sparql_query) and not await rbac.has_capability(email, rbac.SPARQL_FEDERATED):
+        raise HTTPException(status_code=403,
+                            detail="Federated queries (SERVICE) need the Analyst role or the sparql_federated capability.")
     response = await fetch_data_gdb_async(sparql_query)
     return response
 
