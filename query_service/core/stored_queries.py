@@ -117,7 +117,7 @@ LIMIT 10000""",
     },
     # Papers whose extracted entities point at a newest taxon or any earlier
     # revision of it (?hit) by a skos relation. Kept apart from MARKER_PAPERS_QUERY
-    # (and in one graph) because Oxigraph times out on the combined/cross-graph form.
+    # (and in one graph) because the graph database times out on the combined/cross-graph form.
     "taxonomy.papers": {
         "params": {},
         "limit": 10000,

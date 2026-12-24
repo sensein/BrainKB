@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 """Client for the BrainKB Storage API (the service in front of QLever).
 
-Used when GRAPHDATABASE_TYPE=STORAGE_API. The Storage API checks every query and
-update before the database sees it, runs writes as transactions, and can limit a
-query to a list of graphs.
+BrainKB's graph database. The Storage API checks every query and update before the
+database sees it, runs writes as transactions, and can limit a query to a list of
+graphs.
 
 Settings:
   STORAGE_API_URL      address of the Storage API, e.g. http://storage-api:8080
@@ -19,9 +19,6 @@ from core.configuration import load_environment
 
 logger = logging.getLogger(__name__)
 
-TYPE = "STORAGE_API"
-
-
 class StorageApiError(Exception):
     """The Storage API refused or failed a request. `code` is its stable error code, if it gave one."""
 
@@ -30,17 +27,12 @@ class StorageApiError(Exception):
         self.status, self.code = status, code
 
 
-def enabled(env: Optional[Dict[str, Any]] = None) -> bool:
-    env = env if env is not None else load_environment()
-    return (env.get("GRAPHDATABASE_TYPE") or "").upper() == TYPE
-
-
 def _settings() -> tuple:
     env = load_environment()
     url = (env.get("STORAGE_API_URL") or "").rstrip("/")
     token = env.get("STORAGE_API_TOKEN") or ""
     if not url or not token:
-        raise StorageApiError(0, "STORAGE_API_URL and STORAGE_API_TOKEN must be set when GRAPHDATABASE_TYPE=STORAGE_API")
+        raise StorageApiError(0, "STORAGE_API_URL and STORAGE_API_TOKEN must be set")
     return url, token, float(env.get("STORAGE_API_TIMEOUT") or 300)
 
 
@@ -85,6 +77,10 @@ def query(sparql: str, graphs: Optional[List[str]] = None, client: Optional[http
 def update(sparql: str, client: Optional[httpx.Client] = None) -> Dict[str, Any]:
     """Run a SPARQL Update; the transaction result (tx_id, lsn, status, inserted, deleted)."""
     return _post("/sparql-update", {"update": sparql}, client)
+
+
+def graph_endpoint() -> str:
+    return f"{_settings()[0]}/graph"
 
 
 def healthy(client: Optional[httpx.Client] = None) -> bool:

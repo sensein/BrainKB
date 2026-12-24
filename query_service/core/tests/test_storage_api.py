@@ -1,4 +1,4 @@
-"""The Storage API as the graph database (GRAPHDATABASE_TYPE=STORAGE_API). Offline: the API is faked."""
+"""The Storage API is the graph database. Offline: the API is faked."""
 import json
 import unittest
 from unittest.mock import patch
@@ -8,8 +8,7 @@ import httpx
 from .. import graph_database_connection_manager as gdb
 from .. import storage_api
 
-ENV = {"GRAPHDATABASE_TYPE": "STORAGE_API", "STORAGE_API_URL": "http://storage/", "STORAGE_API_TOKEN": "qlv_test",
-       "GRAPHDATABASE_HOSTNAME": "unused", "GRAPHDATABASE_PORT": 0}
+ENV = {"STORAGE_API_URL": "http://storage/", "STORAGE_API_TOKEN": "qlv_test"}
 SELECT = {"head": {"vars": ["s"]}, "results": {"bindings": [{"s": {"type": "uri", "value": "urn:a"}}]}}
 
 
@@ -56,7 +55,7 @@ class StorageApiClientTests(unittest.TestCase):
         self.assertIn("SERVICE is not allowed", str(e.exception))
 
     def test_missing_settings_are_an_error(self):
-        with patch.object(storage_api, "load_environment", lambda: {"GRAPHDATABASE_TYPE": "STORAGE_API"}):
+        with patch.object(storage_api, "load_environment", lambda: {}):
             with self.assertRaises(storage_api.StorageApiError):
                 storage_api.query("ASK {}", client=self.client)
             self.assertFalse(storage_api.healthy(self.client))
@@ -66,13 +65,12 @@ class StorageApiClientTests(unittest.TestCase):
 
 
 class ConnectionManagerTests(unittest.TestCase):
-    """fetch_data_gdb / insert_data_gdb keep their result shape, whatever the database type."""
+    """fetch_data_gdb / insert_data_gdb: the result shape the rest of query_service expects."""
 
     def setUp(self):
-        for target, name in ((gdb, "_get_cached_env"), (storage_api, "load_environment")):
-            p = patch.object(target, name, lambda: ENV)
-            p.start()
-            self.addCleanup(p.stop)
+        p = patch.object(storage_api, "load_environment", lambda: ENV)
+        p.start()
+        self.addCleanup(p.stop)
 
     def test_fetch_uses_the_storage_api(self):
         with patch.object(storage_api, "query", return_value=SELECT) as q:
@@ -94,15 +92,9 @@ class ConnectionManagerTests(unittest.TestCase):
         with patch.object(storage_api, "update", side_effect=storage_api.StorageApiError(422, "reserved_graph: no")):
             self.assertEqual(gdb.insert_data_gdb("x")["status"], "fail")
 
-    def test_there_is_no_raw_endpoint(self):
-        gdb._ENDPOINT_CACHE.clear()
-        with self.assertRaises(ValueError):
-            gdb._get_endpoint("post")
-        gdb._ENDPOINT_CACHE.clear()
-
-    def test_other_database_types_are_unchanged(self):
-        self.assertFalse(storage_api.enabled({"GRAPHDATABASE_TYPE": "OXIGRAPH"}))
-        self.assertFalse(storage_api.enabled({}))
+    def test_health_check(self):
+        with patch.object(storage_api, "healthy", return_value=True):
+            self.assertTrue(gdb.test_connection())
 
 
 class ResponseHelperTests(unittest.TestCase):
@@ -110,10 +102,9 @@ class ResponseHelperTests(unittest.TestCase):
 
     def setUp(self):
         self.calls = []
-        for target, name in ((gdb, "_get_cached_env"), (storage_api, "load_environment")):
-            p = patch.object(target, name, lambda: ENV)
-            p.start()
-            self.addCleanup(p.stop)
+        p = patch.object(storage_api, "load_environment", lambda: ENV)
+        p.start()
+        self.addCleanup(p.stop)
 
         async def apost(path, timeout, **kwargs):
             self.calls.append((path, kwargs))
@@ -145,10 +136,7 @@ class ResponseHelperTests(unittest.TestCase):
         self.assertEqual(kwargs["files"]["file"][0], "data.ttl")
 
     def test_ingest_upload_goes_to_the_storage_api(self):
-        class NoClient:                                   # the job's Oxigraph connection must not be used
-            async def post(self, *a, **k):
-                raise AssertionError("Oxigraph was called")
-        r = self.run_(gdb.upload_to_graph(NoClient(), "urn:g", b"<urn:a> <urn:p> <urn:b> .", "application/n-triples"))
+        r = self.run_(gdb.upload_to_graph("urn:g", b"<urn:a> <urn:p> <urn:b> .", "application/n-triples"))
         self.assertEqual(r.status_code, 200)
         path, kwargs = self.calls[-1]
         self.assertEqual((path, kwargs["data"]), ("/graph", {"graph": "urn:g", "format": "ntriples"}))

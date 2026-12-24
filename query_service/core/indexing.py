@@ -12,7 +12,7 @@
 """
 Async search-indexing task queue.
 
-Search indexing (building the Postgres locator rows from Oxigraph) can be slow for
+Search indexing (building the Postgres locator rows from the graph database) can be slow for
 large graphs, so it must not run inline with ingestion. This module provides a
 lightweight in-process asyncio queue with a single background consumer, backed by a
 durable `index_tasks` table for observability and cross-restart recovery.

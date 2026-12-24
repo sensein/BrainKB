@@ -85,15 +85,7 @@ def load_environment(env_name="production"):
         "SSO_ISSUER": os.getenv("QUERY_SERVICE_SSO_ISSUER", "brainkb-usermanagement"),
         "SSO_AUDIENCE": os.getenv("QUERY_SERVICE_SSO_AUDIENCE", "query_service"),
         # service specific
-        "GRAPHDATABASE_USERNAME": os.getenv("GRAPHDATABASE_USERNAME"),
-        "GRAPHDATABASE_PASSWORD": os.getenv("GRAPHDATABASE_PASSWORD"),
-        "GRAPHDATABASE_HOSTNAME": os.getenv(
-            "GRAPHDATABASE_HOSTNAME", "https://db.brainkb.org"
-        ),
-        "GRAPHDATABASE_PORT": os.getenv("GRAPHDATABASE_PORT", 7878),
-        "GRAPHDATABASE_TYPE": os.getenv("GRAPHDATABASE_TYPE", "OXIGRAPH"),
-        "GRAPHDATABASE_REPOSITORY": os.getenv("GRAPHDATABASE_REPOSITORY"),
-        # GRAPHDATABASE_TYPE=STORAGE_API: the BrainKB Storage API in front of QLever (core/storage_api.py)
+        # The graph database: QLever, reached through the BrainKB Storage API (core/storage_api.py)
         "STORAGE_API_URL": os.getenv("STORAGE_API_URL"),
         "STORAGE_API_TOKEN": os.getenv("STORAGE_API_TOKEN"),
         "STORAGE_API_TIMEOUT": os.getenv("STORAGE_API_TIMEOUT", "300"),

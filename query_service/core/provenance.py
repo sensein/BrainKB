@@ -17,7 +17,7 @@
 # @Software: PyCharm
 
 """
-Native PROV-O provenance tracking in Oxigraph.
+Native PROV-O provenance tracking in the graph database.
 
 BrainKB stores knowledge in a triplestore, so provenance is tracked as W3C
 PROV-O triples written to a dedicated provenance named graph and queried with
@@ -294,7 +294,7 @@ def build_space_rename_provenance(
 
 async def write_provenance(graph: Graph) -> bool:
     """
-    Append PROV-O triples to the provenance named graph via Oxigraph's Graph
+    Append PROV-O triples to the provenance named graph via the graph database's Graph
     Store HTTP protocol (POST merges into the graph). Best-effort: returns True
     on success, False on failure (never raises).
     """
@@ -352,10 +352,10 @@ async def count_graph_triples(graph_iri: str) -> Optional[int]:
 
 async def query_provenance_jsonld(construct_query: str) -> Optional[str]:
     """
-    Execute a SPARQL CONSTRUCT against Oxigraph and return JSON-LD text.
+    Execute a SPARQL CONSTRUCT against the graph database and return JSON-LD text.
     Returns None on error.
 
-    Oxigraph does not serialize CONSTRUCT results as JSON-LD (it offers
+    the graph database does not serialize CONSTRUCT results as JSON-LD (it offers
     Turtle / N-Triples / N-Quads / RDF-XML), so we request Turtle and convert to
     JSON-LD locally with rdflib. This keeps the JSON-LD API contract independent
     of the triplestore's supported output formats.

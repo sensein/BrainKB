@@ -113,7 +113,7 @@ TRACK_TRIPLE_DELTAS = os.getenv("TRACK_TRIPLE_DELTAS", "true").strip().lower() i
 # Resource-safety cap: maximum ingest jobs PROCESSING concurrently per worker
 # process. Ingestion stays fire-and-forget (submit and forget) — this just bounds
 # how many jobs run at once so a burst of submissions can't exhaust memory, the DB
-# pool, or Oxigraph. Excess jobs return immediately and wait as 'pending' until a
+# pool, or the graph database. Excess jobs return immediately and wait as 'pending' until a
 # slot frees (backpressure without a queue). Effective global cap ≈ this × workers.
 MAX_CONCURRENT_INGEST_JOBS = int(os.getenv("MAX_CONCURRENT_INGEST_JOBS", "3"))
 _ingest_semaphore: Optional[asyncio.Semaphore] = None
@@ -298,7 +298,7 @@ async def upload_single_file_path(
     total_files: Optional[int] = None,
 ) -> Dict[str, Any]:
     """
-    Upload a single local file to Oxigraph via Graph Store HTTP.
+    Upload a single local file to the graph database via Graph Store HTTP.
     Processes file (attaches provenance) before uploading if needed.
     Uses graph provided by caller.
     
@@ -328,9 +328,9 @@ async def upload_single_file_path(
             total_files=total_files,
         )
     
-    # Provenance is tracked natively as PROV-O in Oxigraph's dedicated provenance
+    # Provenance is tracked natively as PROV-O in the graph database's dedicated provenance
     # graph (see core/provenance.py and PROVENANCE_MODEL.md), NOT embedded into the
-    # domain data. The uploaded file is therefore sent to Oxigraph unmodified.
+    # domain data. The uploaded file is therefore sent to the graph database unmodified.
     # `skip_provenance` is retained on the API for backward compatibility but no
     # longer controls domain-data embedding (which has been removed).
     processed_filepath = filepath
@@ -338,7 +338,7 @@ async def upload_single_file_path(
     # Update processing state: Uploading file
     if job_id:
         from core.database import insert_processing_log
-        status_msg = f"Uploading {filename} to Oxigraph"
+        status_msg = f"Uploading {filename} to the graph database"
         await update_job_processing_state(
             job_id=job_id,
             current_stage="uploading",
@@ -376,7 +376,7 @@ async def upload_single_file_path(
                     chunks.append(chunk)
             payload = b"".join(chunks)
             
-            resp = await upload_to_graph(client, graph, payload, content_type)
+            resp = await upload_to_graph(graph, payload, content_type)
         except Exception as e:
             return {
                 "file": filename,
@@ -414,7 +414,7 @@ async def upload_single_file_path(
             with open(processed_filepath, "rb") as f:
                 payload = f.read()
         
-        resp = await upload_to_graph(client, graph, payload, content_type)
+        resp = await upload_to_graph(graph, payload, content_type)
     
     end = time.time()
     elapsed = max(end - start, 1e-6)
@@ -498,7 +498,7 @@ async def _run_ingest_job_body(
     skip_provenance: bool = False,
 ):
     """Background job runner for file ingestion.
-    Processes files (attaches provenance) and uploads them to Oxigraph.
+    Processes files (attaches provenance) and uploads them to the graph database.
     
     OPTIMIZATION: Batches database operations to reduce connection overhead.
     
@@ -514,7 +514,7 @@ async def _run_ingest_job_body(
     async def _write_ingestion_prov(status_label: str, results):
         """Best-effort finalizer: merge the per-job delta graph into the target,
         then record this job as a PROV-O IngestionActivity (+ IngestionDelta) in
-        Oxigraph. Never raises — a provenance failure must not fail the job."""
+        the graph database. Never raises — a provenance failure must not fail the job."""
         try:
             details = await get_job_details(job_id)
             named_graph = details.get("graph") if details else None
@@ -689,7 +689,7 @@ async def _run_ingest_job_body(
             status_message=status_msg,
         )
         await update_job_status(job_id, "done", end_time=time.time())
-        # Record PROV-O ingestion provenance in Oxigraph (source of truth)
+        # Record PROV-O ingestion provenance in the graph database (source of truth)
         _succ = sum(1 for r in all_results if r.get("success"))
         _fail = len(all_results) - _succ
         _status_label = "done" if _fail == 0 else ("failed" if _succ == 0 else "partial")
@@ -1291,7 +1291,7 @@ async def insert_file_knowledge_graph_triples(
     """
     Upload RDF files (ttl, nt, jsonld, etc.), create a user-scoped job, and start background ingestion.
     Graph defaults to 'named_graph' but can be overridden via named_graph_iri.
-    Oxigraph endpoint and auth always come from environment variables.
+    the graph database endpoint and auth always come from environment variables.
     Validates that the named graph is registered before ingestion.
     Attaches provenance information to ingested files.
     """
@@ -1603,7 +1603,7 @@ async def get_job_detail(
         "initializing": "Preparing files and initializing job",
         "processing": "Processing file",
         "attaching_provenance": "Attaching provenance metadata to file",
-        "uploading": "Uploading file to Oxigraph",
+        "uploading": "Uploading file to the graph database",
         "completed": "All files processed successfully",
         "error": "An error occurred during processing",
         "done": "All files processed successfully",
@@ -1967,7 +1967,7 @@ async def get_job_provenance(
 ):
     """
     Return the full PROV-O provenance bundle (JSON-LD) for a single ingestion job,
-    reconstructed from the dedicated provenance graph in Oxigraph.
+    reconstructed from the dedicated provenance graph in the graph database.
 
     Scope: everything about ONE job (activity + bundle + files + delta + recovery).
     For a whole graph's history use /provenance/named-graph.
