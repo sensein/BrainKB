@@ -502,7 +502,7 @@ def get_ext(filename: str) -> str:
 
 def get_content_type_for_ext(ext: str) -> str:
     """
-    Content types for payload we actually send to Oxigraph.
+    Content types for payload we actually send to the graph database.
     For jsonld we convert to N-Triples, so we use application/n-triples.
     """
     ext = ext.lower()
@@ -823,43 +823,4 @@ def attach_provenance(user: str, ttl_data: str) -> str:
 #     except Exception as e:
 #         raise RuntimeError(f"Error generating provenance RDF: {e}")
 
-
-def get_oxigraph_endpoint() -> str:
-    """
-    Get the Oxigraph Graph Store HTTP endpoint URL from configuration.
-    Constructs the full endpoint URL based on hostname and port.
-
-    Returns:
-        str: The full endpoint URL (e.g., "http://oxigraph:7878/store")
-    """
-
-    env = load_environment()
-    hostname = env.get("GRAPHDATABASE_HOSTNAME", "http://localhost")
-    port = env.get("GRAPHDATABASE_PORT", 7878)
-
-
-    if hostname.startswith("http://") or hostname.startswith("https://"):
-        base_url = hostname
-    elif contains_ip(hostname):
-        base_url = f"http://{hostname}:{port}"
-    else:
-        # Docker service name or hostname - construct full URL
-        base_url = f"http://{hostname}:{port}"
-
-    # Use Graph Store HTTP endpoint. This is specific for oxigraph
-    endpoint = f"{base_url}/store"
-    return endpoint
-
-
-def get_oxigraph_auth() -> Optional[tuple]:
-    """
-    Get Oxigraph authentication credentials from configuration.
-    
-    Returns:
-        tuple: (username, password) if credentials are set, None otherwise
-    """
-    env = load_environment()
-    username = env.get("GRAPHDATABASE_USERNAME")
-    password = env.get("GRAPHDATABASE_PASSWORD")
-    return (username, password) if username and password else None
 

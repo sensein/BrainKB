@@ -359,7 +359,7 @@ async def startup_event():
 
                     # Search locator index (hybrid search): Postgres full-text index that
                     # locates subjects/subgraphs (carrying graph + workspace/space), then the
-                    # actual triples are fetched from Oxigraph. Access is filtered by space
+                    # actual triples are fetched from the graph database. Access is filtered by space
                     # visibility/membership at query time.
                     await conn.execute(
                         """

@@ -703,6 +703,7 @@ async def available_capabilities(user: Annotated[LoginUserIn, Depends(get_curren
             rbac.RECOVER: "Recover stuck/errored ingest jobs",
             rbac.READ_PRIVATE: "Read non-public content you're a member of",
             rbac.SPARQL_ADMIN: "Run arbitrary SPARQL (admin-only, not delegatable)",
+            rbac.SPARQL_FEDERATED: "Use SERVICE in a query: join BrainKB data with an approved outside SPARQL endpoint",
             rbac.GRANT: "Grant/revoke capabilities to others (admin-only, not delegatable)",
         },
     }
@@ -758,7 +759,7 @@ _IRI_RE = re.compile(r'^[A-Za-z][A-Za-z0-9+.-]*:[^\s<>"{}|\\^`]+$')
 _STORED_CACHE_S = 300          # results for anonymously readable spaces
 _STORED_CACHE_MAX = 2000
 _stored_cache: dict = {}
-_stored_slots = asyncio.Semaphore(4)   # at most 4 stored queries in Oxigraph at once
+_stored_slots = asyncio.Semaphore(4)   # at most 4 stored queries in the graph database at once
 
 
 def _iri(value: str, what: str) -> str:

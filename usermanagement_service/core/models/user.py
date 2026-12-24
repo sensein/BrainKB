@@ -44,6 +44,11 @@ class UserRoleEnum(str, Enum):
     EVIDENCE_TRACER = "Evidence Tracer"
     PROVENANCE_TRACKER = "Provenance Tracker"
 
+    # Analysis Roles
+    # Analyst: reads like any member, and may also run federated queries
+    # (SPARQL SERVICE to approved outside endpoints). Not a write role.
+    ANALYST = "Analyst"
+
     # Community Management Roles
     MODERATOR = "Moderator"
     AMBASSADOR = "Ambassador"
