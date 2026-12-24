@@ -34,11 +34,13 @@ from core import reserved_graphs as reserved
 from core import spaces as sp
 from core import synthscholar as ss
 from core.database import create_job
-from core.graph_database_connection_manager import check_named_graph_exists, insert_data_gdb_async
+from core.graph_database_connection_manager import (
+    check_named_graph_exists, graph_store_endpoint, insert_data_gdb_async,
+)
 from core.models.user import LoginUserIn
 from core.provenance import agent_ref
 from core.security import get_current_user, get_current_user_optional, require_scopes, verify_user_access
-from core.shared import get_oxigraph_endpoint, named_graph_metadata
+from core.shared import named_graph_metadata
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -92,7 +94,7 @@ async def _start_ingest_job(user_id: str, graph_iri: str, files: dict[str, bytes
         with open(os.path.join(job_dir, name), "wb") as out:
             out.write(content)
     await create_job(job_id=job_id, user_id=user_id, status="pending", total_files=len(files),
-                     processed_files=0, success_count=0, fail_count=0, endpoint=get_oxigraph_endpoint(),
+                     processed_files=0, success_count=0, fail_count=0, endpoint=graph_store_endpoint(),
                      graph=graph_iri, job_dir=job_dir, start_time=time.time(), end_time=None)
 
     async def run_and_track():

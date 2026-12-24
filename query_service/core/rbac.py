@@ -45,12 +45,13 @@ MANAGE_TEAM_SPACE = "manage_team_space"         # manage members/visibility/grap
 INGEST = "ingest"                               # ingest data (still needs per-space write membership)
 RECOVER = "recover"                             # recover stuck/errored jobs
 SPARQL_ADMIN = "sparql_admin"                   # run arbitrary SPARQL
+SPARQL_FEDERATED = "sparql_federated"           # use SERVICE in a query (join with an approved outside endpoint)
 GRANT = "grant"                                 # grant/revoke capabilities to other users
 READ_PRIVATE = "read_private"                   # read non-public content you're a member of
 
 ALL_CAPS = {
     CREATE_PRIVATE_SPACE, CREATE_TEAM_SPACE, MANAGE_TEAM_SPACE, INGEST,
-    RECOVER, SPARQL_ADMIN, GRANT, READ_PRIVATE,
+    RECOVER, SPARQL_ADMIN, SPARQL_FEDERATED, GRANT, READ_PRIVATE,
 }
 
 # Capabilities an admin may DELEGATE to another user via the grant endpoint.
@@ -59,7 +60,7 @@ ALL_CAPS = {
 # used to escalate a non-admin into an admin.
 GRANTABLE_CAPS = {
     CREATE_PRIVATE_SPACE, CREATE_TEAM_SPACE, MANAGE_TEAM_SPACE, INGEST,
-    RECOVER, READ_PRIVATE,
+    RECOVER, READ_PRIVATE, SPARQL_FEDERATED,
 }
 
 # ---- role hierarchy / policy ----------------------------------------------
@@ -77,6 +78,9 @@ WRITE_ROLES = {
     "Admin", "SuperAdmin", "Curator", "Lab Member", "Submitter",
     "Annotator", "Mapper", "Knowledge Contributor",
 }
+# Roles that may run federated queries (SERVICE). A person can hold several roles,
+# e.g. Curator + Analyst, and gets the capabilities of each.
+FEDERATED_ROLES = {"Analyst"}
 
 
 def _caps_for_role(role: str) -> Set[str]:
@@ -84,6 +88,8 @@ def _caps_for_role(role: str) -> Set[str]:
         return set(ALL_CAPS)                       # admins can do everything
     if role in WRITE_ROLES:
         return {CREATE_PRIVATE_SPACE, INGEST, RECOVER, READ_PRIVATE}
+    if role in FEDERATED_ROLES:
+        return {READ_PRIVATE, SPARQL_FEDERATED}
     # any other active role (Reviewer, Validator, Moderator, ...) = read member content
     return {READ_PRIVATE}
 

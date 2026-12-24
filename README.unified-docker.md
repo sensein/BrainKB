@@ -11,9 +11,9 @@ This Dockerfile deploys the following BrainKB backend services:
     the optional API keys it consumes (OpenRouter / NCBI / Semantic Scholar
     / CORE).
 - **usermanagement_service** (FastAPI) - Port 8004
-- **oxigraph** (SPARQL Database) - Port 7878
 
 **Services NOT included in this unified deployment (deploy separately):**
+- **Graph database** - QLever, reached through the BrainKB Storage API (deployed separately)
 - **chat_service** - Deploy separately using `chat_service/docker-compose-prod.yml` or `chat_service/docker-compose-dev.yml`.
 
 ## Quick Start with Docker Compose (Recommended)
@@ -37,7 +37,7 @@ nano .env  # or use your preferred editor
 - `DJANGO_SUPERUSER_PASSWORD` - Admin password for Django
 - `BRAINYPEDIA_APITOKEN_MANAGER_SECRET_KEY` - Django secret key
 - `*_SERVICE_JWT_SECRET_KEY` - Service-specific JWT signing secrets (one per service)
-- `OXIGRAPH_PASSWORD` - Oxigraph authentication password
+- `STORAGE_API_URL`, `STORAGE_API_TOKEN`, `STORAGE_API_USER_TOKEN`, `STORAGE_API_ANALYST_TOKEN` - the graph database (see `env.template`)
 - `OLLAMA_MODEL` - Ollama model to use (default: nomic-embed-text)
 - `NEXTAUTH_SECRET` - NextAuth.js secret for UI
 - `NEXT_PUBLIC_*` - UI API endpoint URLs (adjust based on your deployment)
@@ -193,8 +193,10 @@ docker run -d \
   -e DB_PASSWORD=your_db_password \
   -e DB_HOST=your_db_host \
   -e DB_PORT=5432 \
-  -e OXIGRAPH_USER=admin \
-  -e OXIGRAPH_PASSWORD=admin \
+  -e STORAGE_API_URL=http://your-storage-api:8080 \
+  -e STORAGE_API_TOKEN=qlv_... \
+  -e STORAGE_API_USER_TOKEN=qlv_... \
+  -e STORAGE_API_ANALYST_TOKEN=qlv_... \
   brainkb-unified:latest
 ```
 
@@ -207,9 +209,11 @@ docker run -d \
 - `DB_HOST` - PostgreSQL host (default: localhost)
 - `DB_PORT` - PostgreSQL port (default: 5432)
 
-#### Oxigraph Authentication
-- `OXIGRAPH_USER` - Username for oxigraph SPARQL endpoint
-- `OXIGRAPH_PASSWORD` - Password for oxigraph SPARQL endpoint
+#### Graph database (Storage API)
+- `STORAGE_API_URL` - Address of the BrainKB Storage API
+- `STORAGE_API_TOKEN` - Token with the admin scope, for query_service's own work and queries by admins
+- `STORAGE_API_USER_TOKEN` - Token with the read scope only, for queries by other users
+- `STORAGE_API_ANALYST_TOKEN` - Token with the read and analyst scopes, for federated queries
 
 #### Django Superuser (Optional)
 - `DJANGO_SUPERUSER_USERNAME` - Django admin username
@@ -224,7 +228,6 @@ Services are accessible directly on their respective ports:
 - **Query Service**: `http://localhost:8010/`
 - **ML Service**: `http://localhost:8007/`
 - **User Management Service**: `http://localhost:8004/`
-- **Oxigraph SPARQL**: `http://localhost:7878/` (password protected)
 - **pgAdmin**: `http://localhost:5051/`
 - **Ollama**: `http://localhost:11434/` (if started separately)
 
@@ -236,10 +239,7 @@ Services are accessible directly on their respective ports:
 
 ### Data Persistence
 
-Mount a volume for oxigraph data storage:
-```bash
--v /path/to/oxigraph-data:/data
-```
+Graph data is kept by the Storage API and QLever, not by this deployment. PostgreSQL data is in the `postgres_data` volume.
 
 ### Viewing Logs
 
@@ -264,7 +264,6 @@ docker exec brainkb-unified tail -f /var/log/supervisor/api_tokenmanager.out.log
 docker exec brainkb-unified tail -f /var/log/supervisor/query_service.out.log
 docker exec brainkb-unified tail -f /var/log/supervisor/ml_service.out.log
 docker exec brainkb-unified tail -f /var/log/supervisor/usermanagement_service.out.log
-docker exec brainkb-unified tail -f /var/log/supervisor/oxigraph.out.log
 ```
 
 ### Managing Services
@@ -295,7 +294,6 @@ docker exec -it brainkb-unified supervisorctl restart api_tokenmanager
 docker exec -it brainkb-unified supervisorctl restart query_service
 docker exec -it brainkb-unified supervisorctl restart ml_service
 docker exec -it brainkb-unified supervisorctl restart usermanagement_service
-docker exec -it brainkb-unified supervisorctl restart oxigraph
 ```
 
 ### Ollama Configuration
@@ -338,7 +336,7 @@ docker exec ollama ollama list
 
 ## Notes
 
-1. **Oxigraph**: The oxigraph binary is extracted from the official Docker image. If it's not available for your architecture, you may need to run oxigraph in a separate container.
+1. **Graph database**: QLever, reached through the BrainKB Storage API (deployed separately). Set `STORAGE_API_URL` and the three tokens in `.env`.
 
 2. **Database**: Ensure PostgreSQL is running and accessible. The APItokenmanager service will run migrations automatically on startup.
 
@@ -462,9 +460,8 @@ curl http://localhost:8007/
 curl http://localhost:8004/
 
 
-# Test Oxigraph (password protected via HTTP Basic Auth)
-# Use credentials from OXIGRAPH_USER and OXIGRAPH_PASSWORD in .env
-curl -u admin:pwdoxigraph http://localhost:7878/
+# Test the graph database (the Storage API)
+curl "$STORAGE_API_URL/health"
 
 # Check service logs if not accessible
 docker logs brainkb-unified
@@ -526,14 +523,11 @@ The `docker-compose.unified.yml` file includes:
 
 1. **postgres**: PostgreSQL database for APItokenmanager and JWT services
 2. **brainkb-unified**: Main container with all BrainKB services (API Token Manager, Query Service, ML Service, User Management Service)
-3. **oxigraph**: SPARQL Database (internal, not directly exposed)
-4. **oxigraph-nginx**: Nginx reverse proxy with HTTP Basic Authentication for Oxigraph (password protected)
-5. **pgadmin**: PostgreSQL Admin Interface (starts automatically)
+3. **pgadmin**: PostgreSQL Admin Interface (starts automatically)
 
 ### Volumes
 
 - `postgres_data`: Persistent storage for PostgreSQL
-- `oxigraph_data`: Persistent storage for Oxigraph SPARQL database
 - `pgadmin_data`: Persistent storage for pgAdmin (if enabled)
 
 ### Networks
@@ -549,13 +543,13 @@ All environment variables are loaded from the `.env` file in the project root. T
 - **Database**: `JWT_POSTGRES_DATABASE_USER`, `JWT_POSTGRES_DATABASE_PASSWORD`, `JWT_POSTGRES_DATABASE_NAME`
 - **Django**: `DJANGO_SUPERUSER_USERNAME`, `DJANGO_SUPERUSER_PASSWORD`, `BRAINYPEDIA_APITOKEN_MANAGER_SECRET_KEY`
 - **JWT**: `*_SERVICE_JWT_SECRET_KEY` (service-specific keys), `JWT_POSTGRES_*` (all JWT-related variables)
-- **Oxigraph**: `OXIGRAPH_USER`, `OXIGRAPH_PASSWORD`
-- **Ports**: `API_TOKEN_PORT`, `QUERY_SERVICE_PORT`, `ML_SERVICE_PORT`, `USERMANAGEMENT_SERVICE_PORT`, `OXIGRAPH_PORT`, `PGADMIN_PORT`
+- **Graph database**: `STORAGE_API_URL`, `STORAGE_API_TOKEN`, `STORAGE_API_USER_TOKEN`, `STORAGE_API_ANALYST_TOKEN`
+- **Ports**: `API_TOKEN_PORT`, `QUERY_SERVICE_PORT`, `ML_SERVICE_PORT`, `USERMANAGEMENT_SERVICE_PORT`, `PGADMIN_PORT`
 - **User Management OAuth**: `USERMANAGEMENT_SERVICE_JWT_SECRET_KEY`, `USERMANAGEMENT_PUBLIC_BASE_URL`, `USERMANAGEMENT_FRONTEND_CALLBACK_URL`, `USERMANAGEMENT_OAUTH_TOKEN_ENC_KEY`, `USERMANAGEMENT_BOOTSTRAP_SUPERADMIN_EMAILS` (comma-separated), `USERMANAGEMENT_WEB_SESSION_TTL_MIN` / `USERMANAGEMENT_WEB_REFRESH_TTL_MIN` (web access/refresh token TTLs), `USERMANAGEMENT_CLI_RETURN_URLS` (where an MCP sign-in may return with its one-time code; default: main and sandbox MCP `/oauth/callback`), `GITHUB_CLIENT_ID/SECRET`, `ORCID_CLIENT_ID/SECRET`, `GLOBUS_CLIENT_ID/SECRET`
 - **Ollama**: `OLLAMA_MODEL`, `OLLAMA_PORT`, `OLLAMA_API_ENDPOINT`
 - **ML Service**: `MONGO_DB_URL`, `WEAVIATE_*`, etc.
 - **SynthScholar** (PRISMA reviews, lives in ml_service): `OPENROUTER_API_KEY` (operator fallback — UI normally forwards a per-user or admin-shared key), `NCBI_API_KEY` (optional, raises PubMed rate limits), `SEMANTIC_SCHOLAR_API_KEY` / `CORE_API_KEY` / `SYNTHSCHOLAR_EMAIL` (all optional). Database is shared — no separate DSN.
-- **Query Service**: `GRAPHDATABASE_*`, `RAPID_RELEASE_FILE`
+- **Query Service**: `STORAGE_API_*`, `RAPID_RELEASE_FILE`
 
 See `env.template` for the complete list of all available environment variables with descriptions.
 

@@ -1,8 +1,6 @@
 #!/bin/bash
 set -e
 
-# Note: Oxigraph runs as a separate service in docker-compose
-
 # Ensure supervisor socket directory exists and is writable
 mkdir -p /var/run
 chmod 755 /var/run
@@ -23,7 +21,6 @@ until PGPASSWORD="$PG_PASSWORD" psql -h "$PG_HOST" -U "$PG_USER" -d "$PG_DB" -c 
 done
 echo "PostgreSQL is ready!"
 
-# Note: Oxigraph is optional - services will handle connection failures gracefully
 # No need to wait for it here - services will retry when needed
 
 # Run Django migrations for APItokenmanager if needed

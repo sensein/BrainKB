@@ -33,7 +33,11 @@ SuperAdmin  >=  Admin  >  write roles  >  read roles  >  (no role)
 - **Admin** — all KG capabilities, incl. granting delegatable capabilities.
 - **write roles** — Curator, Lab Member, Submitter, Annotator, Mapper,
   Knowledge Contributor: create their own private spaces + ingest.
+- **Analyst** — reads member content and may run federated queries (`SERVICE`).
 - **read roles** — Reviewer, Validator, Moderator, etc.: read member content.
+
+A person can hold several roles (for example Curator and Analyst) and gets the
+capabilities of each.
 - **no role** — a JWT user not linked to a profile/role gets **public content
   only** (read), nothing else.
 
@@ -47,7 +51,8 @@ SuperAdmin  >=  Admin  >  write roles  >  read roles  >  (no role)
 | `ingest` | write roles, admins | ingest into a graph (also needs space owner/editor) |
 | `recover` | write roles, admins | recover stuck/errored jobs |
 | `read_private` | any role | read non-public content you're a member of |
-| `sparql_admin` | admins only | run arbitrary SPARQL |
+| `sparql_admin` | admins only | run SPARQL on every graph |
+| `sparql_federated` | Analyst, admins (or delegated) | use `SERVICE` in a query: join BrainKB data with an approved outside endpoint |
 | `grant` | admins only | grant/revoke delegatable capabilities |
 
 **Delegated upgrades:** Admin/SuperAdmin can grant a specific user extra
@@ -68,7 +73,9 @@ membership** (resource).
 | Manage space (members/visibility/graphs) | owner, or `manage_team_space`/admin | space ownership |
 | Ingest (`/insert/*`) | `ingest` | space owner/editor of the target graph |
 | Recover jobs | `recover` | own jobs |
-| Arbitrary SPARQL (`/query/sparql/`) | `sparql_admin` | — |
+| SPARQL (`/query/sparql/`) on every graph | `sparql_admin` | — |
+| SPARQL (`/query/sparql/`) on the graphs you may read: public graphs and your private spaces | any signed-in user | — |
+| A query that uses `SERVICE` | `sparql_federated` | the endpoint must be on the graph database's allowed list |
 | Read space / data | `read_private` for private; public = anyone (anon) | membership for private |
 
 ## Space types

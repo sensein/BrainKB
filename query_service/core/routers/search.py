@@ -9,7 +9,7 @@
 # @Email   : tekraj@mit.edu
 # @File    : search.py (router)
 
-"""Search endpoint — hybrid Postgres-locator + Oxigraph-data, access-filtered."""
+"""Search endpoint — hybrid Postgres-locator + graph-database data, access-filtered."""
 
 import logging
 from typing import Annotated, Optional
@@ -40,7 +40,7 @@ def _agent(user) -> Optional[str]:
     description=(
         "Full-text search over the knowledge graphs, honoring space visibility. "
         "Postgres locates matching subjects (fast, filtered by workspace/visibility); "
-        "the matched triples are then fetched from Oxigraph.\n\n"
+        "the matched triples are then fetched from the graph database.\n\n"
         "- **Anonymous** (no token): searches **public** spaces only.\n"
         "- **Authenticated**: public spaces + the caller's own/member (private) spaces "
         "(and legacy/unmapped graphs).\n"
