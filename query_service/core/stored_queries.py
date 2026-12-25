@@ -805,9 +805,9 @@ WHERE {
     OPTIONAL { ?asset schema:encodingFormat ?format }
     OPTIONAL { ?asset dandi:age/schema:value ?age }
     OPTIONAL { ?asset prov:wasAttributedTo/schema:identifier ?subjectId }
-    OPTIONAL { ?asset prov:wasGeneratedBy ?session . ?session a dandi:Session .
-               OPTIONAL { ?session schema:identifier ?sessionId }
-               OPTIONAL { ?session schema:startDate ?sessionStart } }
+    OPTIONAL { ?asset prov:wasGeneratedBy ?sessionNode . ?sessionNode a dandi:Session .
+               OPTIONAL { ?sessionNode schema:identifier ?sessionId }
+               OPTIONAL { ?sessionNode schema:startDate ?sessionStart } }
     OPTIONAL { ?asset schema:contentUrl ?downloadUrl . FILTER(CONTAINS(STR(?downloadUrl), "api.dandiarchive.org")) }
   }
 }
